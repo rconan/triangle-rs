@@ -15,7 +15,7 @@ pub fn mesh_svg(tri: &Delaunay, bounds: [f64; 4], path: &str) -> io::Result<()> 
     for t in tri.triangle_vertex_iter() {
         let pts: Vec<String> = t
             .iter()
-            .map(|&(x, y)| format!("{:.2},{:.2}", px(x), py(y)))
+            .map(|&[x, y]| format!("{:.2},{:.2}", px(x), py(y)))
             .collect();
         svg.push_str(&format!(r#"<polygon points="{}"/>"#, pts.join(" ")));
     }

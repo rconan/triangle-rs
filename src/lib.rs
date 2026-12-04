@@ -15,29 +15,26 @@ pub use locator::PointLocator;
 pub(crate) const POINT_INSIDE_TOLERANCE: f64 = 1e-9;
 
 /// Delaunay triangulation
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize)]
 pub struct Delaunay {
-    /// Triangulation vertices as [x0,y0,x1,y1,...]
-    pub points: Vec<f64>,
-    /// Indices in `points.chunks(2)`, the first 3 indices correspond to the vertices of the 1st triangle, the next 3 to the 2nd triangle, etc...
+    /// Vertices `[x, y]`
+    pub points: Vec<[f64; 2]>,
+    /// Vertex boundary markers (one per vertex, empty with the `B` switch):
+    /// 1 for vertices on the mesh boundary or a segment, 0 otherwise
     pub point_markers: Vec<i32>,
-    pub triangles: Vec<usize>,
-    /// List of triangles neighbors: indices in triangles.chunks(3) (3 integers per triangle)
-    pub neighbors: Option<Vec<i32>>,
-    /// Edges endpoints: indices in points.chunks(2) (2 integers per edge)
-    pub edges: Option<Vec<usize>>,
+    /// Triangles, as the indices in `points` of their 3 vertices, counter-clockwise
+    pub triangles: Vec<[usize; 3]>,
+    /// Neighbors of each triangle, as indices in `triangles` (`None` on the mesh boundary);
+    /// neighbor `k` is opposite vertex `k`. Computed with [`Builder::neighbors`].
+    pub neighbors: Option<Vec<[Option<usize>; 3]>>,
+    /// Edges, as the indices in `points` of their 2 endpoints. Computed with [`Builder::edges`].
+    pub edges: Option<Vec<[usize; 2]>>,
 }
 
 impl Delaunay {
     /// Creates a new empty Delaunay triangulation
     pub fn new() -> Self {
-        Self {
-            points: vec![],
-            point_markers: vec![],
-            triangles: vec![],
-            neighbors: None,
-            edges: None,
-        }
+        Self::default()
     }
     /// Returns the `Delaunay` builder
     pub fn builder() -> Builder {
@@ -45,35 +42,35 @@ impl Delaunay {
     }
     /// Returns the number of vertices
     pub fn n_vertices(&self) -> usize {
-        self.points.len() / 2
+        self.points.len()
     }
     /// Returns the number of Delaunay triangles
     pub fn n_triangles(&self) -> usize {
-        self.triangles.len() / 3
+        self.triangles.len()
     }
-    /// Returns an iterator over the vertices, each item is a vertex (x,y) coordinates
-    pub fn vertex_iter(&self) -> std::slice::Chunks<'_, f64> {
-        self.points.chunks(2)
+    /// Returns an iterator over the vertices `[x, y]`
+    pub fn vertex_iter(&self) -> std::slice::Iter<'_, [f64; 2]> {
+        self.points.iter()
     }
-    /// Returns an iterator over mutable vertices, each item is a vertex (x,y) coordinates
-    pub fn vertex_iter_mut(&mut self) -> std::slice::ChunksMut<'_, f64> {
-        self.points.chunks_mut(2)
+    /// Returns an iterator over mutable vertices `[x, y]`
+    pub fn vertex_iter_mut(&mut self) -> std::slice::IterMut<'_, [f64; 2]> {
+        self.points.iter_mut()
     }
-    /// Returns a parallel iterator over the vertices, each item is a vertex (x,y) coordinates
-    pub fn vertex_par_iter(&self) -> rayon::slice::Chunks<'_, f64> {
-        self.points.par_chunks(2)
+    /// Returns a parallel iterator over the vertices `[x, y]`
+    pub fn vertex_par_iter(&self) -> rayon::slice::Iter<'_, [f64; 2]> {
+        self.points.par_iter()
     }
-    /// Returns an iterator over the triangles, each item is the indices of the vertices in `vertex_iter`
-    pub fn triangle_iter(&self) -> std::slice::Chunks<'_, usize> {
-        self.triangles.chunks(3)
+    /// Returns an iterator over the triangles, each item is the indices of the vertices in `points`
+    pub fn triangle_iter(&self) -> std::slice::Iter<'_, [usize; 3]> {
+        self.triangles.iter()
     }
-    /// Returns an iterator over mutable triangles, each item is the indices of the vertices in `vertex_iter`
-    pub fn triangle_iter_mut(&mut self) -> std::slice::ChunksMut<'_, usize> {
-        self.triangles.chunks_mut(3)
+    /// Returns an iterator over mutable triangles, each item is the indices of the vertices in `points`
+    pub fn triangle_iter_mut(&mut self) -> std::slice::IterMut<'_, [usize; 3]> {
+        self.triangles.iter_mut()
     }
-    /// Returns a parallel iterator over the triangles, each item is the indices of the vertices in `vertex_iter`
-    pub fn triangle_par_iter(&self) -> rayon::slice::Chunks<'_, usize> {
-        self.triangles.par_chunks(3)
+    /// Returns a parallel iterator over the triangles, each item is the indices of the vertices in `points`
+    pub fn triangle_par_iter(&self) -> rayon::slice::Iter<'_, [usize; 3]> {
+        self.triangles.par_iter()
     }
     /// Gets node x coordinates
     pub fn x(&self) -> Vec<f64> {
@@ -83,16 +80,11 @@ impl Delaunay {
     pub fn y(&self) -> Vec<f64> {
         self.vertex_iter().map(|xy| xy[1]).collect()
     }
-    /// Returns an iterator over the triangles, each item is the `(x,y)` coordinates of the 3 triangle vertices
+    /// Returns an iterator over the triangles, each item is the `[x, y]` coordinates of the 3 triangle vertices
     pub fn triangle_vertex_iter(
         &self,
-    ) -> impl ExactSizeIterator<Item = [(f64, f64); 3]> + DoubleEndedIterator + '_ {
-        self.triangle_iter().map(move |t| {
-            [t[0], t[1], t[2]].map(|i| {
-                let [x, y] = self.vertex(i);
-                (x, y)
-            })
-        })
+    ) -> impl ExactSizeIterator<Item = [[f64; 2]; 3]> + DoubleEndedIterator + '_ {
+        self.triangle_iter().map(move |t| t.map(|i| self.points[i]))
     }
 
     /// Returns the triangle areas
@@ -103,8 +95,8 @@ impl Delaunay {
     }
     /// Returns the area of the triangle with vertex indices `t`
     #[inline]
-    fn triangle_area(&self, t: &[usize]) -> f64 {
-        let (a, b, c) = (self.vertex(t[0]), self.vertex(t[1]), self.vertex(t[2]));
+    fn triangle_area(&self, t: &[usize; 3]) -> f64 {
+        let [a, b, c] = t.map(|i| self.points[i]);
         0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
     }
     /// Returns the area covered by the mesh as the sum of the triangle area
@@ -152,21 +144,16 @@ impl Delaunay {
         });
         dot / area
     }
-    /// Returns the `(x,y)` coordinates of the vertex with index `i` in `vertex_iter`
-    #[inline]
-    fn vertex(&self, i: usize) -> [f64; 2] {
-        [self.points[2 * i], self.points[2 * i + 1]]
-    }
     /// Returns true if `point` is inside (or on the boundary of) the triangle with vertex indices `triangle`
     ///
     /// The triangle vertices are assumed counter-clockwise, as output by Triangle.
     /// A point outside an edge is still considered inside if the cross product of the edge with
     /// the vector from the edge origin to the point is above `-POINT_INSIDE_TOLERANCE`.
     #[inline]
-    pub(crate) fn triangle_contains(&self, point: &[f64], triangle: &[usize]) -> bool {
+    pub(crate) fn triangle_contains(&self, point: [f64; 2], triangle: &[usize; 3]) -> bool {
         for i in 0..3 {
-            let vi = self.vertex(triangle[i]);
-            let vj = self.vertex(triangle[(i + 1) % 3]);
+            let vi = self.points[triangle[i]];
+            let vj = self.points[triangle[(i + 1) % 3]];
             let d = (vj[0] - vi[0]) * (point[1] - vi[1]) - (vj[1] - vi[1]) * (point[0] - vi[0]);
             if d < 0. && d.abs() > POINT_INSIDE_TOLERANCE {
                 return false;
@@ -174,21 +161,18 @@ impl Delaunay {
         }
         true
     }
-    /// Returns the vertex indices of the triangle with index `triangle_id` in `triangle_iter`
-    #[inline]
-    fn triangle(&self, triangle_id: usize) -> &[usize] {
-        &self.triangles[3 * triangle_id..3 * triangle_id + 3]
+    /// Returns true if `point` is inside the triangle with index `triangle_id` in `triangles`
+    ///
+    /// Points on the triangle edges, or outside by less than a small tolerance, are inside.
+    pub fn is_point_inside(&self, point: [f64; 2], triangle_id: usize) -> bool {
+        self.triangle_contains(point, &self.triangles[triangle_id])
     }
-    /// Returns true if a point `[x,y]` is inside the triangle given by its index (`triangle_id`) in `triangles_iter`, otherwise returns false
-    pub fn is_point_inside(&self, point: &[f64], triangle_id: usize) -> bool {
-        self.triangle_contains(point, self.triangle(triangle_id))
-    }
-    /// Finds the index of the triangle in `triangles_iter` that contains the given point `[x,y]`
+    /// Finds the index in `triangles` of the triangle that contains `point`
     ///
     /// If the point is on an edge or a vertex shared by several triangles, the lowest index is returned.
     /// This is a linear search over all the triangles: for many queries on the same mesh,
     /// use a [`PointLocator`] (see [`Delaunay::point_locator`]).
-    pub fn which_contains_point(&self, point: &[f64]) -> Option<usize> {
+    pub fn which_contains_point(&self, point: [f64; 2]) -> Option<usize> {
         self.triangle_iter()
             .position(|triangle| self.triangle_contains(point, triangle))
     }
@@ -199,15 +183,9 @@ impl Delaunay {
     pub fn point_locator(&self) -> PointLocator<'_> {
         PointLocator::new(self)
     }
-    /// Returns the barycentric coordinates of a point `[x,y]` with respect to the triangle that contains it
-    ///
-    /// The triangle that contains the point is specified with the indices `triangle_ids` in `vertex_iter` of the triangle vertices
-    pub fn point_into_barycentric(&self, point: &[f64], triangle_ids: &[usize]) -> [f64; 3] {
-        let v = [
-            self.vertex(triangle_ids[0]),
-            self.vertex(triangle_ids[1]),
-            self.vertex(triangle_ids[2]),
-        ];
+    /// Returns the barycentric coordinates of `point` with respect to the triangle with vertex indices `triangle`
+    pub fn point_into_barycentric(&self, point: [f64; 2], triangle: [usize; 3]) -> [f64; 3] {
+        let v = triangle.map(|i| self.points[i]);
         let area =
             (v[1][1] - v[2][1]) * (v[0][0] - v[2][0]) + (v[2][0] - v[1][0]) * (v[0][1] - v[2][1]);
         let w0 = ((v[1][1] - v[2][1]) * (point[0] - v[2][0])
@@ -218,12 +196,12 @@ impl Delaunay {
             / area;
         [w0, w1, 1. - w0 - w1]
     }
-    /// Linearly interpolates at a given point `[x,y]`, values `val_at_vertices` at the Delaunay mesh vertices
+    /// Linearly interpolates at `point` the values `val_at_vertices` at the mesh vertices
     ///
     /// The linear interpolation is based on the barycentric coordinates of the point.
     /// Returns NaN if the point is outside the mesh.
     /// For many queries on the same mesh, use a [`PointLocator`] (see [`Delaunay::point_locator`]).
-    pub fn barycentric_interpolation(&self, point: &[f64], val_at_vertices: &[f64]) -> f64 {
+    pub fn barycentric_interpolation(&self, point: [f64; 2], val_at_vertices: &[f64]) -> f64 {
         match self.which_contains_point(point) {
             Some(tid) => self.interpolate_in(tid, point, val_at_vertices),
             None => f64::NAN,
@@ -231,11 +209,16 @@ impl Delaunay {
     }
     /// Barycentric interpolation of `val_at_vertices` at `point` inside triangle `tid`
     #[inline]
-    pub(crate) fn interpolate_in(&self, tid: usize, point: &[f64], val_at_vertices: &[f64]) -> f64 {
-        let triangle_ids = self.triangle(tid);
-        self.point_into_barycentric(point, triangle_ids)
+    pub(crate) fn interpolate_in(
+        &self,
+        tid: usize,
+        point: [f64; 2],
+        val_at_vertices: &[f64],
+    ) -> f64 {
+        let triangle = self.triangles[tid];
+        self.point_into_barycentric(point, triangle)
             .iter()
-            .zip(triangle_ids.iter().map(|&i| val_at_vertices[i]))
+            .zip(triangle.iter().map(|&i| val_at_vertices[i]))
             .fold(0., |a, (w, v)| a + w * v)
     }
     /*
@@ -393,15 +376,17 @@ mod tests {
         let mut meshes: Vec<Delaunay> = [3, 100, 20_000]
             .iter()
             .map(|&n| {
-                let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
+                let points: Vec<[f64; 2]> = (0..n)
+                    .map(|_| [2. * lcg(&mut seed) - 1., 2. * lcg(&mut seed) - 1.])
+                    .collect();
                 Builder::from(points).build().unwrap()
             })
             .collect();
         meshes.push(
             Builder::new()
-                .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
-                .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
-                .add_holes(0., 0.)
+                .add_polygon(&[[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]])
+                .add_polygon(&[[0.5, 0.], [0., 0.5], [-0.5, 0.], [0., -0.5]])
+                .add_hole([0., 0.])
                 .min_angle(20.)
                 .max_area(0.001)
                 .conforming_delaunay(true)
@@ -453,10 +438,11 @@ mod tests {
                 .collect();
             let iter = tri.triangle_vertex_iter();
             assert_eq!(iter.len(), tri.n_triangles());
-            let new: Vec<[(f64, f64); 3]> = iter.collect();
+            let new: Vec<[[f64; 2]; 3]> = iter.collect();
             assert_eq!(new.len(), reference.len());
             for (a, b) in new.iter().zip(&reference) {
-                assert_eq!(&a[..], &b[..]);
+                let a: Vec<(f64, f64)> = a.iter().map(|&[x, y]| (x, y)).collect();
+                assert_eq!(&a, b);
             }
             let last = tri.triangle_vertex_iter().next_back();
             assert_eq!(last, new.last().copied());

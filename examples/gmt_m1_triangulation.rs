@@ -113,25 +113,26 @@ fn main() -> Result<(), triangle_rs::Error> {
     nodes.extend(trusses.iter().flat_map(|t| t.zip().map(|(x, y)| (*x, *y))));
     nodes.extend(xy_arc.clone());
     // EDGES
-    let mut edges: Vec<_> = (0..n).map(|k| (k as i32, ((k + 1) % n) as i32)).collect();
+    let mut edges: Vec<[usize; 2]> = (0..n).map(|k| [k, (k + 1) % n]).collect();
     edges.extend(
         trusses
             .iter()
             .flat_map(|t| t.clone().into_zip())
             .chain(xy_arc.collect::<Vec<(f64, f64)>>())
             .enumerate()
-            .map(|(k, _)| ((n + k) as i32, (n + k + 1) as i32)),
+            .map(|(k, _)| [n + k, n + k + 1]),
     );
     // HOLES
     let holes = [[-2.2, 0.], [1.1, -1.9], [1.1, 1.9], [0., 0.]];
 
-    let points: Vec<f64> = nodes.into_iter().flat_map(|(x, y)| [x, y]).collect();
-    let (xe, ye): (Vec<i32>, Vec<i32>) = edges.into_iter().unzip();
+    let points: Vec<[f64; 2]> = nodes.into_iter().map(|(x, y)| [x, y]).collect();
+    // The last edge above ends one past the last vertex
+    edges.retain(|e| e[1] < points.len());
     let tri = holes
         .iter()
         .fold(
-            Builder::new().set_tri_points(points).set_segments(xe, ye),
-            |builder, &[x, y]| builder.add_holes(x, y),
+            Builder::new().set_tri_points(points).add_segments(&edges),
+            |builder, &hole| builder.add_hole(hole),
         )
         .min_angle(20.)
         .max_area(0.025)

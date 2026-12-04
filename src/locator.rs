@@ -18,15 +18,14 @@ const MAX_CELLS: usize = 1 << 24;
 /// ```
 /// use triangle_rs::Builder;
 ///
-/// let tri = Builder::from(vec![0., 0., 1., 0., 0., 1., 1., 1.])
-///
+/// let tri = Builder::from(vec![[0., 0.], [1., 0.], [0., 1.], [1., 1.]])
 ///     .build()
 ///     .unwrap();
 /// let locator = tri.point_locator();
-/// assert!(locator.which_contains_point(&[0.25, 0.25]).is_some());
-/// assert_eq!(locator.which_contains_point(&[2., 2.]), None);
+/// assert!(locator.which_contains_point([0.25, 0.25]).is_some());
+/// assert_eq!(locator.which_contains_point([2., 2.]), None);
 /// let z = [0., 1., 2., 3.]; // z = x + 2y at the vertices
-/// assert!((locator.barycentric_interpolation(&[0.5, 0.25], &z) - 1.).abs() < 1e-12);
+/// assert!((locator.barycentric_interpolation([0.5, 0.25], &z) - 1.).abs() < 1e-12);
 /// ```
 #[derive(Debug, Clone)]
 pub struct PointLocator<'a> {
@@ -162,10 +161,10 @@ impl<'a> PointLocator<'a> {
         }
     }
 
-    /// Finds the index of the triangle in `triangles_iter` that contains the given point `[x,y]`
+    /// Finds the index in `triangles` of the triangle that contains `point`
     ///
     /// Same result as [`Delaunay::which_contains_point`]
-    pub fn which_contains_point(&self, point: &[f64]) -> Option<usize> {
+    pub fn which_contains_point(&self, point: [f64; 2]) -> Option<usize> {
         if !(point[0].is_finite() && point[1].is_finite()) {
             return self.mesh.which_contains_point(point);
         }
@@ -181,10 +180,10 @@ impl<'a> PointLocator<'a> {
         }
     }
 
-    /// Linearly interpolates at a given point `[x,y]`, values `val_at_vertices` at the Delaunay mesh vertices
+    /// Linearly interpolates at `point` the values `val_at_vertices` at the mesh vertices
     ///
     /// Same result as [`Delaunay::barycentric_interpolation`]: NaN if the point is outside the mesh
-    pub fn barycentric_interpolation(&self, point: &[f64], val_at_vertices: &[f64]) -> f64 {
+    pub fn barycentric_interpolation(&self, point: [f64; 2], val_at_vertices: &[f64]) -> f64 {
         match self.which_contains_point(point) {
             Some(tid) => self.mesh.interpolate_in(tid, point, val_at_vertices),
             None => f64::NAN,
@@ -203,8 +202,8 @@ impl<'a> PointLocator<'a> {
 /// A point is accepted when, for each edge `a->b`, `cross(b - a, p - a) >= -tol`.
 /// That region is the triangle bounded by the 3 edge lines shifted by `tol`, whose corners are
 /// `b + tol * (u - w) / cross(u, w)` for consecutive edges `u = b - a` and `w = c - b`.
-fn tolerance_bounds(mesh: &Delaunay, t: &[usize]) -> Option<[f64; 4]> {
-    let v = [mesh.vertex(t[0]), mesh.vertex(t[1]), mesh.vertex(t[2])];
+fn tolerance_bounds(mesh: &Delaunay, t: &[usize; 3]) -> Option<[f64; 4]> {
+    let v = t.map(|i| mesh.points[i]);
     let edge = |i: usize| {
         let (a, b) = (v[i], v[(i + 1) % 3]);
         [b[0] - a[0], b[1] - a[1]]
@@ -270,6 +269,13 @@ mod tests {
             .position(|t| reference_is_point_inside(points, t, point))
     }
 
+    /// Pairs up flat coordinates [x0,y0,x1,y1,...]
+    fn pairs(flat: Vec<f64>) -> Vec<[f64; 2]> {
+        (0..flat.len() / 2)
+            .map(|i| [flat[2 * i], flat[2 * i + 1]])
+            .collect()
+    }
+
     /// Deterministic pseudo-random numbers in [0, 1)
     fn lcg(seed: &mut u64) -> f64 {
         *seed = seed
@@ -283,7 +289,7 @@ mod tests {
     fn query_points(tri: &Delaunay, seed: &mut u64) -> Vec<[f64; 2]> {
         let mut q: Vec<[f64; 2]> = tri.vertex_iter().map(|p| [p[0], p[1]]).collect();
         for t in tri.triangle_iter().take(2000) {
-            let (a, b) = (tri.vertex(t[0]), tri.vertex(t[1]));
+            let (a, b) = (tri.points[t[0]], tri.points[t[1]]);
             let m = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let len = (dx * dx + dy * dy).sqrt();
@@ -303,24 +309,24 @@ mod tests {
     fn check(tri: &Delaunay, seed: &mut u64) {
         let locator = tri.point_locator();
         let values: Vec<f64> = (0..tri.n_vertices()).map(|_| lcg(seed)).collect();
-        let points: Vec<&[f64]> = tri.vertex_iter().collect();
+        let points: Vec<&[f64]> = tri.vertex_iter().map(|p| &p[..]).collect();
         for p in query_points(tri, seed) {
             let expected = reference_which_contains_point(tri, &points, &p);
             assert_eq!(
-                tri.which_contains_point(&p),
+                tri.which_contains_point(p),
                 expected,
                 "linear search at {:?}",
                 p
             );
             assert_eq!(
-                locator.which_contains_point(&p),
+                locator.which_contains_point(p),
                 expected,
                 "locator at {:?}",
                 p
             );
             let (a, b) = (
-                tri.barycentric_interpolation(&p, &values),
-                locator.barycentric_interpolation(&p, &values),
+                tri.barycentric_interpolation(p, &values),
+                locator.barycentric_interpolation(p, &values),
             );
             assert!(
                 a.to_bits() == b.to_bits(),
@@ -337,7 +343,7 @@ mod tests {
         let mut seed = 1;
         for n in [3, 10, 1000, 5000] {
             let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-            let tri = Builder::from(points).build().unwrap();
+            let tri = Builder::from(pairs(points)).build().unwrap();
             check(&tri, &mut seed);
         }
     }
@@ -345,9 +351,9 @@ mod tests {
     #[test]
     fn matches_reference_refined_mesh_with_hole() {
         let tri = Builder::new()
-            .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
-            .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
-            .add_holes(0., 0.)
+            .add_polygon(&[[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]])
+            .add_polygon(&[[0.5, 0.], [0., 0.5], [-0.5, 0.], [0., -0.5]])
+            .add_hole([0., 0.])
             .min_angle(20.)
             .max_area(0.001)
             .conforming_delaunay(true)
@@ -356,7 +362,7 @@ mod tests {
         let mut seed = 2;
         check(&tri, &mut seed);
         // Inside the hole
-        assert_eq!(tri.point_locator().which_contains_point(&[0.1, 0.1]), None);
+        assert_eq!(tri.point_locator().which_contains_point([0.1, 0.1]), None);
     }
 
     #[test]
@@ -366,24 +372,24 @@ mod tests {
         let points: Vec<f64> = (0..2000)
             .flat_map(|_| [1e3 * lcg(&mut seed), 1e-3 * lcg(&mut seed)])
             .collect();
-        check(&Builder::from(points).build().unwrap(), &mut seed);
+        check(&Builder::from(pairs(points)).build().unwrap(), &mut seed);
         // Tiny triangles, where the tolerance zone is larger than the triangles
         let points: Vec<f64> = (0..400).map(|_| 1e-6 * lcg(&mut seed)).collect();
-        check(&Builder::from(points).build().unwrap(), &mut seed);
+        check(&Builder::from(pairs(points)).build().unwrap(), &mut seed);
     }
 
     #[test]
     fn interpolates_linear_function_exactly() {
         let mut seed = 4;
         let points: Vec<f64> = (0..2000).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-        let tri = Builder::from(points).build().unwrap();
+        let tri = Builder::from(pairs(points)).build().unwrap();
         let f = |x: f64, y: f64| 2. * x - 3. * y + 1.;
         let z: Vec<f64> = tri.vertex_iter().map(|p| f(p[0], p[1])).collect();
         let locator = tri.point_locator();
         for _ in 0..1000 {
             let p = [1.6 * lcg(&mut seed) - 0.8, 1.6 * lcg(&mut seed) - 0.8];
-            let zi = locator.barycentric_interpolation(&p, &z);
-            if tri.which_contains_point(&p).is_some() {
+            let zi = locator.barycentric_interpolation(p, &z);
+            if tri.which_contains_point(p).is_some() {
                 assert!((zi - f(p[0], p[1])).abs() < 1e-12);
             } else {
                 assert!(zi.is_nan());
@@ -394,14 +400,13 @@ mod tests {
     #[test]
     fn empty_and_non_finite() {
         let empty = Delaunay::new();
-        assert_eq!(empty.point_locator().which_contains_point(&[0., 0.]), None);
-        let tri = Builder::from(vec![0., 0., 1., 0., 0., 1.]).build().unwrap();
+        assert_eq!(empty.point_locator().which_contains_point([0., 0.]), None);
+        let tri = Builder::from(vec![[0., 0.], [1., 0.], [0., 1.]])
+            .build()
+            .unwrap();
         let locator = tri.point_locator();
         for p in [[f64::NAN, 0.], [f64::INFINITY, 0.], [0., f64::NEG_INFINITY]] {
-            assert_eq!(
-                locator.which_contains_point(&p),
-                tri.which_contains_point(&p)
-            );
+            assert_eq!(locator.which_contains_point(p), tri.which_contains_point(p));
         }
     }
 }

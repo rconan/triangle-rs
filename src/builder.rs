@@ -175,9 +175,9 @@ unsafe fn copy<T: Copy>(ptr: *const T, len: c_int) -> Vec<T> {
 /// use triangle_rs::Builder;
 ///
 /// let tri = Builder::new()
-///     .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
-///     .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
-///     .add_holes(0., 0.)
+///     .add_polygon(&[[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]])
+///     .add_polygon(&[[0.5, 0.], [0., 0.5], [-0.5, 0.], [0., -0.5]])
+///     .add_hole([0., 0.])
 ///     .min_angle(20.)
 ///     .max_area(0.01)
 ///     .conforming_delaunay(true)
@@ -187,12 +187,11 @@ unsafe fn copy<T: Copy>(ptr: *const T, len: c_int) -> Vec<T> {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Builder {
-    /// Vertices as [x0,y0,x1,y1,...]
-    points: Vec<f64>,
-    /// Segments as pairs of vertex indices
-    segments: Vec<i32>,
-    /// Hole seed points as [x0,y0,x1,y1,...]
-    holes: Vec<f64>,
+    points: Vec<[f64; 2]>,
+    /// Segments, as the indices in `points` of their endpoints
+    segments: Vec<[usize; 2]>,
+    /// Hole seed points
+    holes: Vec<[f64; 2]>,
     min_angle: Option<f64>,
     max_area: Option<f64>,
     max_steiner_points: Option<usize>,
@@ -225,46 +224,41 @@ impl Builder {
             extra_switches: String::new(),
         }
     }
-    /// Adds vertices given as [x0,y0,x1,y1,...]
-    pub fn add_nodes(mut self, nodes: &[f64]) -> Self {
-        self.points.extend(nodes);
+    /// Adds vertices `[x, y]`
+    pub fn add_nodes(mut self, nodes: &[[f64; 2]]) -> Self {
+        self.points.extend_from_slice(nodes);
         self
     }
-    /// Sets the segments, given as the indices of their first (`x`) and second (`y`) vertices
-    ///
-    /// Replaces any segments added before, including the ones added by [`add_polygon`](Builder::add_polygon).
-    /// Segments are only used with the `p` switch.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `x` and `y` don't have the same length
-    pub fn set_segments(mut self, x: Vec<i32>, y: Vec<i32>) -> Self {
-        assert!(x.len() == y.len(), "x and y are not the same length.");
-        self.segments = x.into_iter().zip(y).flat_map(|(x, y)| [x, y]).collect();
-        self
-    }
-    /// Adds a hole seed point `(x, y)`
-    ///
-    /// The triangles that can be reached from the seed point without crossing a segment are
-    /// removed. Holes are only used with the `p` switch.
-    pub fn add_holes(mut self, x: f64, y: f64) -> Self {
-        self.holes.extend([x, y]);
-        self
-    }
-    /// Sets the vertices as [x0,y0,x1,y1,...], replacing any vertices added before
-    pub fn set_tri_points(mut self, points: Vec<f64>) -> Self {
+    /// Sets the vertices `[x, y]`, replacing any vertices added before
+    pub fn set_tri_points(mut self, points: Vec<[f64; 2]>) -> Self {
         self.points = points;
         self
     }
-    /// Adds a closed polygon given its vertices [x1,y1,x2,y2,...]
+    /// Adds segments, given as the indices of their endpoints in the vertices added so far
+    /// or later
     ///
-    /// The polygon edges are added as segments, which are only used with the `p` switch.
-    pub fn add_polygon(mut self, vertices: &[f64]) -> Self {
-        let a = (self.points.len() / 2) as i32;
-        let n_segments = (vertices.len() / 2) as i32;
+    /// Segments are edges the mesh must contain. [`build`](Builder::build) returns
+    /// [`Error::InvalidParameter`] if an index is not a vertex index.
+    pub fn add_segments(mut self, segments: &[[usize; 2]]) -> Self {
+        self.segments.extend_from_slice(segments);
+        self
+    }
+    /// Adds a closed polygon given its vertices `[x, y]`
+    ///
+    /// The vertices are added, and the polygon edges are added as segments.
+    pub fn add_polygon(mut self, vertices: &[[f64; 2]]) -> Self {
+        let (a, n) = (self.points.len(), vertices.len());
         self.segments
-            .extend((0..n_segments).flat_map(|k| [a + k, a + (k + 1) % n_segments]));
-        self.points.extend(vertices);
+            .extend((0..n).map(|k| [a + k, a + (k + 1) % n]));
+        self.points.extend_from_slice(vertices);
+        self
+    }
+    /// Adds a hole seed point `[x, y]`
+    ///
+    /// The triangles that can be reached from the seed point without crossing a segment are
+    /// removed.
+    pub fn add_hole(mut self, point: [f64; 2]) -> Self {
+        self.holes.push(point);
         self
     }
     /// Refines the mesh until no triangle has an angle smaller than `degrees`
@@ -384,14 +378,38 @@ impl Builder {
         // Checked by `triangle_switches`: ASCII letters, digits and dots only, so no NUL byte
         let switches = CString::new(self.triangle_switches()?).expect("switches contain NUL");
 
-        // Triangle only reads the input arrays: it never writes to or frees them
+        let n_points = self.points.len();
+        if n_points > c_int::MAX as usize {
+            return Err(Error::InvalidParameter(format!(
+                "at most {} vertices are supported, got {}",
+                c_int::MAX,
+                n_points
+            )));
+        }
+        let segments = self
+            .segments
+            .iter()
+            .map(|&[a, b]| {
+                if a < n_points && b < n_points {
+                    Ok([a as c_int, b as c_int])
+                } else {
+                    Err(Error::InvalidParameter(format!(
+                        "segment [{}, {}] refers to a vertex that does not exist ({} vertices)",
+                        a, b, n_points
+                    )))
+                }
+            })
+            .collect::<Result<Vec<[c_int; 2]>, Error>>()?;
+
+        // Triangle only reads the input arrays: it never writes to or frees them.
+        // `[T; 2]` has the layout of two consecutive `T`s.
         let mut input = triangulateio {
-            numberofpoints: (self.points.len() / 2) as c_int,
-            pointlist: input_ptr(&self.points),
-            numberofsegments: (self.segments.len() / 2) as c_int,
-            segmentlist: input_ptr(&self.segments),
-            numberofholes: (self.holes.len() / 2) as c_int,
-            holelist: input_ptr(&self.holes),
+            numberofpoints: n_points as c_int,
+            pointlist: input_ptr(&self.points) as *mut f64,
+            numberofsegments: segments.len() as c_int,
+            segmentlist: input_ptr(&segments) as *mut c_int,
+            numberofholes: self.holes.len() as c_int,
+            holelist: input_ptr(&self.holes) as *mut f64,
             ..triangulateio::default()
         };
 
@@ -415,29 +433,40 @@ impl Builder {
         }
 
         let out = &output.0;
+        // `o2` (6 corners per triangle) is rejected by `triangle_switches`
+        assert_eq!(
+            out.numberofcorners, 3,
+            "triangles with {} corners",
+            out.numberofcorners
+        );
+        let index = |i: c_int| i as usize;
+        // Triangle's arrays hold consecutive tuples: read them as arrays of `[T; N]`
         unsafe {
             Ok(Delaunay {
-                points: copy(out.pointlist, out.numberofpoints * 2),
+                points: copy(out.pointlist as *const [f64; 2], out.numberofpoints),
                 point_markers: copy(out.pointmarkerlist, out.numberofpoints),
-                triangles: copy(
-                    out.trianglelist,
-                    out.numberoftriangles * out.numberofcorners,
-                )
-                .into_iter()
-                .map(|i| i as usize)
-                .collect(),
+                triangles: copy(out.trianglelist as *const [c_int; 3], out.numberoftriangles)
+                    .into_iter()
+                    .map(|t| t.map(index))
+                    .collect(),
                 neighbors: if out.neighborlist.is_null() {
                     None
                 } else {
-                    Some(copy(out.neighborlist, out.numberoftriangles * 3))
+                    let neighbor = |i: c_int| if i < 0 { None } else { Some(i as usize) };
+                    Some(
+                        copy(out.neighborlist as *const [c_int; 3], out.numberoftriangles)
+                            .into_iter()
+                            .map(|n| n.map(neighbor))
+                            .collect(),
+                    )
                 },
                 edges: if out.edgelist.is_null() {
                     None
                 } else {
                     Some(
-                        copy(out.edgelist, out.numberofedges * 2)
+                        copy(out.edgelist as *const [c_int; 2], out.numberofedges)
                             .into_iter()
-                            .map(|i| i as usize)
+                            .map(|e| e.map(index))
                             .collect(),
                     )
                 },
@@ -445,20 +474,14 @@ impl Builder {
         }
     }
 }
-impl From<Vec<f64>> for Builder {
-    fn from(points: Vec<f64>) -> Self {
-        Self {
-            points,
-            ..Self::new()
-        }
+impl From<Vec<[f64; 2]>> for Builder {
+    fn from(points: Vec<[f64; 2]>) -> Self {
+        Self::new().set_tri_points(points)
     }
 }
-impl From<&[f64]> for Builder {
-    fn from(points: &[f64]) -> Self {
-        Self {
-            points: points.to_owned(),
-            ..Self::new()
-        }
+impl From<&[[f64; 2]]> for Builder {
+    fn from(points: &[[f64; 2]]) -> Self {
+        Self::new().add_nodes(points)
     }
 }
 
@@ -468,18 +491,17 @@ impl fmt::Display for Builder {
         fn section<T: fmt::Display>(
             f: &mut fmt::Formatter<'_>,
             header: String,
-            data: &[T],
+            data: &[[T; 2]],
         ) -> fmt::Result {
             writeln!(f, "{}", header)?;
-            for (k, xy) in data.chunks(2).enumerate() {
-                writeln!(f, "{}  {} {}", k, xy[0], xy[1])?;
+            for (k, [a, b]) in data.iter().enumerate() {
+                writeln!(f, "{}  {} {}", k, a, b)?;
             }
             Ok(())
         }
-        let (segments, holes) = (&self.segments, &self.holes);
-        section(f, format!("{} 2 0 0", self.points.len() / 2), &self.points)?;
-        section(f, format!("{} 0", segments.len() / 2), segments)?;
-        section(f, format!("{}", holes.len() / 2), holes)
+        section(f, format!("{} 2 0 0", self.points.len()), &self.points)?;
+        section(f, format!("{} 0", self.segments.len()), &self.segments)?;
+        section(f, format!("{}", self.holes.len()), &self.holes)
     }
 }
 
@@ -489,8 +511,8 @@ mod tests {
     #[test]
     fn area() {
         let tri = Builder::new()
-            .add_nodes(&[0., 0.])
-            .add_polygon(&[1., 0., 0., 1., -1., 0., 0., -1.])
+            .add_nodes(&[[0., 0.]])
+            .add_polygon(&[[1., 0.], [0., 1.], [-1., 0.], [0., -1.]])
             .build()
             .unwrap();
         assert_eq!(tri.area(), 2.)
@@ -498,9 +520,9 @@ mod tests {
 
     fn box_with_hole() -> Builder {
         Builder::new()
-            .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
-            .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
-            .add_holes(0., 0.)
+            .add_polygon(&[[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]])
+            .add_polygon(&[[0.5, 0.], [0., 0.5], [-0.5, 0.], [0., -0.5]])
+            .add_hole([0., 0.])
     }
 
     #[test]
@@ -516,7 +538,7 @@ mod tests {
 
     #[test]
     fn optional_outputs() {
-        let points = [0., 0., 1., 0., 0., 1., 1., 1., 0.4, 0.6];
+        let points = [[0., 0.], [1., 0.], [0., 1.], [1., 1.], [0.4, 0.6]];
         let tri = Builder::from(&points[..]).build().unwrap();
         assert!(tri.neighbors.is_none() && tri.edges.is_none());
         assert_eq!(tri.point_markers.len(), tri.n_vertices());
@@ -527,20 +549,22 @@ mod tests {
             .build()
             .unwrap();
         let neighbors = tri.neighbors.as_ref().unwrap();
-        assert_eq!(neighbors.len(), 3 * tri.n_triangles());
+        assert_eq!(neighbors.len(), tri.n_triangles());
         assert!(neighbors
             .iter()
-            .all(|&n| n >= -1 && n < tri.n_triangles() as i32));
+            .flatten()
+            .flatten()
+            .all(|&n| n < tri.n_triangles()));
         let edges = tri.edges.as_ref().unwrap();
         // Euler's formula for a triangulated convex region: E = V + T - 1
-        assert_eq!(edges.len() / 2, tri.n_vertices() + tri.n_triangles() - 1);
-        assert!(edges.iter().all(|&v| v < tri.n_vertices()));
+        assert_eq!(edges.len(), tri.n_vertices() + tri.n_triangles() - 1);
+        assert!(edges.iter().flatten().all(|&v| v < tri.n_vertices()));
     }
 
     #[test]
     fn no_boundary_markers() {
         // `B` tells Triangle not to output markers: the marker array is null
-        let tri = Builder::from(vec![0., 0., 1., 0., 0., 1.])
+        let tri = Builder::from(vec![[0., 0.], [1., 0.], [0., 1.]])
             .switches("B")
             .build()
             .unwrap();
@@ -551,7 +575,7 @@ mod tests {
     #[test]
     fn abort_returns_error() {
         // Fewer than 3 vertices makes Triangle call exit(1)
-        let err = Builder::from(vec![0., 0., 1., 0.]).build().unwrap_err();
+        let err = Builder::from(vec![[0., 0.], [1., 0.]]).build().unwrap_err();
         assert_eq!(err, Error::Aborted(1));
         // Triangle is still usable afterwards
         let tri = box_with_hole().min_angle(20.).build().unwrap();
@@ -576,7 +600,7 @@ mod tests {
         assert_eq!(a.points, b.points);
         assert_eq!(a.triangles, b.triangles);
         // Adding to a clone leaves the original untouched
-        let more = builder.clone().add_nodes(&[0.9, 0.9]);
+        let more = builder.clone().add_nodes(&[[0.9, 0.9]]);
         assert_ne!(more, builder);
         assert_eq!(builder.build().unwrap().triangles, a.triangles);
     }
@@ -605,7 +629,7 @@ mod tests {
             .switches("Yj");
         assert_eq!(b.triangle_switches().unwrap(), "zVpq25.5a0.00001DS100neYj");
         // Holes alone also need `p`
-        let b = Builder::from(vec![0., 0., 1., 0., 0., 1.]).add_holes(0.1, 0.1);
+        let b = Builder::from(vec![[0., 0.], [1., 0.], [0., 1.]]).add_hole([0.1, 0.1]);
         assert_eq!(b.triangle_switches().unwrap(), "zQp");
     }
 
@@ -722,7 +746,68 @@ mod tests {
         assert_eq!(lines[19], "0  0 0");
         assert_eq!(lines.len(), 20);
         // No segments or holes: the sections are still present, and empty
-        let poly = Builder::from(vec![0., 0., 1., 0., 0., 1.]).to_string();
+        let poly = Builder::from(vec![[0., 0.], [1., 0.], [0., 1.]]).to_string();
         assert_eq!(poly.lines().skip(4).collect::<Vec<_>>(), ["0 0", "0"]);
+    }
+
+    #[test]
+    fn neighbors_are_opposite_vertices() {
+        let tri = box_with_hole()
+            .min_angle(20.)
+            .max_area(0.01)
+            .neighbors(true)
+            .build()
+            .unwrap();
+        let neighbors = tri.neighbors.as_ref().unwrap();
+        let mut boundary = 0;
+        for (i, (t, n)) in tri.triangles.iter().zip(neighbors).enumerate() {
+            for k in 0..3 {
+                match n[k] {
+                    // Neighbor k shares the edge opposite vertex k, and not vertex k
+                    Some(j) => {
+                        let other = tri.triangles[j];
+                        assert!(!other.contains(&t[k]));
+                        assert!(other.contains(&t[(k + 1) % 3]) && other.contains(&t[(k + 2) % 3]));
+                        assert!(neighbors[j].contains(&Some(i)));
+                    }
+                    None => boundary += 1,
+                }
+            }
+        }
+        // The outer square and the hole are both boundaries
+        assert!(boundary > 8);
+    }
+
+    #[test]
+    fn segments() {
+        let square = [[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]];
+        let with_segments = Builder::new()
+            .add_nodes(&square)
+            .add_segments(&[[0, 1], [1, 2], [2, 3], [3, 0]])
+            .max_area(0.01)
+            .build()
+            .unwrap();
+        let with_polygon = Builder::new()
+            .add_polygon(&square)
+            .max_area(0.01)
+            .build()
+            .unwrap();
+        assert_eq!(with_segments, with_polygon);
+        // Indices can refer to vertices added after the segments
+        let later = Builder::new()
+            .add_segments(&[[0, 1], [1, 2], [2, 3], [3, 0]])
+            .add_nodes(&square)
+            .max_area(0.01)
+            .build()
+            .unwrap();
+        assert_eq!(later, with_segments);
+        match Builder::new()
+            .add_nodes(&square)
+            .add_segments(&[[0, 4]])
+            .build()
+        {
+            Err(Error::InvalidParameter(msg)) => assert!(msg.contains("[0, 4]")),
+            other => panic!("expected InvalidParameter, got {:?}", other.map(|_| ())),
+        }
     }
 }
