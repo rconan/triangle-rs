@@ -7,7 +7,12 @@ use std::{error::Error as StdError, fmt, fs::File, path::Path};
 
 mod builder;
 mod ffi;
+mod locator;
 pub use builder::{Builder, Error};
+pub use locator::PointLocator;
+
+/// Tolerance of the point-in-triangle test, see [`Delaunay::is_point_inside`]
+pub(crate) const POINT_INSIDE_TOLERANCE: f64 = 1e-9;
 
 /// Delaunay triangulation
 #[derive(Default, Debug, Serialize)]
@@ -146,37 +151,62 @@ impl Delaunay {
             s + ta * sa * sb
         }) / self.area()
     }
-    /// Returns true if a point `[x,y]` is inside the triangle given by its index (`triangle_id`) in `triangles_iter`, otherwise returns false
-    pub fn is_point_inside(&self, point: &[f64], triangle_id: usize) -> bool {
-        let triangle = self.triangle_iter().nth(triangle_id).unwrap();
-        let points: Vec<&[f64]> = self.vertex_iter().collect();
+    /// Returns the `(x,y)` coordinates of the vertex with index `i` in `vertex_iter`
+    #[inline]
+    fn vertex(&self, i: usize) -> [f64; 2] {
+        [self.points[2 * i], self.points[2 * i + 1]]
+    }
+    /// Returns true if `point` is inside (or on the boundary of) the triangle with vertex indices `triangle`
+    ///
+    /// The triangle vertices are assumed counter-clockwise, as output by Triangle.
+    /// A point outside an edge is still considered inside if the cross product of the edge with
+    /// the vector from the edge origin to the point is above `-POINT_INSIDE_TOLERANCE`.
+    #[inline]
+    pub(crate) fn triangle_contains(&self, point: &[f64], triangle: &[usize]) -> bool {
         for i in 0..3 {
-            let j = (i + 1) % 3;
-            let vi = triangle[i];
-            let vj = triangle[j];
-            let d = (points[vj][0] - points[vi][0]) * (point[1] - points[vi][1])
-                - (points[vj][1] - points[vi][1]) * (point[0] - points[vi][0]);
-            if d < 0. && d.abs() > 1e-9 {
+            let vi = self.vertex(triangle[i]);
+            let vj = self.vertex(triangle[(i + 1) % 3]);
+            let d = (vj[0] - vi[0]) * (point[1] - vi[1]) - (vj[1] - vi[1]) * (point[0] - vi[0]);
+            if d < 0. && d.abs() > POINT_INSIDE_TOLERANCE {
                 return false;
             }
         }
         true
     }
+    /// Returns the vertex indices of the triangle with index `triangle_id` in `triangle_iter`
+    #[inline]
+    fn triangle(&self, triangle_id: usize) -> &[usize] {
+        &self.triangles[3 * triangle_id..3 * triangle_id + 3]
+    }
+    /// Returns true if a point `[x,y]` is inside the triangle given by its index (`triangle_id`) in `triangles_iter`, otherwise returns false
+    pub fn is_point_inside(&self, point: &[f64], triangle_id: usize) -> bool {
+        self.triangle_contains(point, self.triangle(triangle_id))
+    }
     /// Finds the index of the triangle in `triangles_iter` that contains the given point `[x,y]`
+    ///
+    /// If the point is on an edge or a vertex shared by several triangles, the lowest index is returned.
+    /// This is a linear search over all the triangles: for many queries on the same mesh,
+    /// use a [`PointLocator`] (see [`Delaunay::point_locator`]).
     pub fn which_contains_point(&self, point: &[f64]) -> Option<usize> {
-        for k in 0..self.n_triangles() {
-            if self.is_point_inside(point, k) {
-                return Some(k);
-            }
-        }
-        None
+        self.triangle_iter()
+            .position(|triangle| self.triangle_contains(point, triangle))
+    }
+    /// Returns a [`PointLocator`] for fast repeated [`which_contains_point`](Delaunay::which_contains_point)
+    /// and [`barycentric_interpolation`](Delaunay::barycentric_interpolation) queries
+    ///
+    /// Building the locator costs about as much as a few linear searches.
+    pub fn point_locator(&self) -> PointLocator<'_> {
+        PointLocator::new(self)
     }
     /// Returns the barycentric coordinates of a point `[x,y]` with respect to the triangle that contains it
     ///
     /// The triangle that contains the point is specified with the indices `triangle_ids` in `vertex_iter` of the triangle vertices
     pub fn point_into_barycentric(&self, point: &[f64], triangle_ids: &[usize]) -> [f64; 3] {
-        let points: Vec<&[f64]> = self.vertex_iter().collect();
-        let v: Vec<&[f64]> = triangle_ids.iter().map(|&i| points[i]).collect();
+        let v = [
+            self.vertex(triangle_ids[0]),
+            self.vertex(triangle_ids[1]),
+            self.vertex(triangle_ids[2]),
+        ];
         let area =
             (v[1][1] - v[2][1]) * (v[0][0] - v[2][0]) + (v[2][0] - v[1][0]) * (v[0][1] - v[2][1]);
         let w0 = ((v[1][1] - v[2][1]) * (point[0] - v[2][0])
@@ -187,21 +217,25 @@ impl Delaunay {
             / area;
         [w0, w1, 1. - w0 - w1]
     }
-    /// Linearly interpolates at a given point [x,y], values `val_at_vertices` at the Delaunay mesh vertices
+    /// Linearly interpolates at a given point `[x,y]`, values `val_at_vertices` at the Delaunay mesh vertices
     ///
-    /// The linear interpolation is based on the barycentric coordinates of the point
+    /// The linear interpolation is based on the barycentric coordinates of the point.
+    /// Returns NaN if the point is outside the mesh.
+    /// For many queries on the same mesh, use a [`PointLocator`] (see [`Delaunay::point_locator`]).
     pub fn barycentric_interpolation(&self, point: &[f64], val_at_vertices: &[f64]) -> f64 {
         match self.which_contains_point(point) {
-            Some(tid) => {
-                let triangle_ids = self.triangle_iter().nth(tid).unwrap();
-                let values: Vec<f64> = triangle_ids.iter().map(|&i| val_at_vertices[i]).collect();
-                self.point_into_barycentric(point, triangle_ids)
-                    .iter()
-                    .zip(values.iter())
-                    .fold(0., |a, (w, v)| a + w * v)
-            }
+            Some(tid) => self.interpolate_in(tid, point, val_at_vertices),
             None => f64::NAN,
         }
+    }
+    /// Barycentric interpolation of `val_at_vertices` at `point` inside triangle `tid`
+    #[inline]
+    pub(crate) fn interpolate_in(&self, tid: usize, point: &[f64], val_at_vertices: &[f64]) -> f64 {
+        let triangle_ids = self.triangle(tid);
+        self.point_into_barycentric(point, triangle_ids)
+            .iter()
+            .zip(triangle_ids.iter().map(|&i| val_at_vertices[i]))
+            .fold(0., |a, (w, v)| a + w * v)
     }
     /*
     pub fn linear_interpolation(&self, point: &[f64], val_at_points: &[f64]) -> f64 {
