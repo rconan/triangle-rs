@@ -1,5 +1,14 @@
 //! A Rust library wrapped around the 2D mesh generator and Delaunay triangulator [Triangle](https://www.cs.cmu.edu/~quake/triangle.html)
 //!
+//! # License
+//!
+//! The Rust code is under the MIT license. Triangle's C source, which is compiled into
+//! every program that uses this crate, is under
+//! [Triangle's own license](https://github.com/rconan/triangle-rs/blob/main/LICENSE-TRIANGLE):
+//! it may only be redistributed free of charge, and **distributing it as part of a commercial
+//! system requires an arrangement with Triangle's author**. Private, research and
+//! institutional use is free.
+//!
 //! # Features
 //!
 //! - `rayon` (default): parallel iterators `Delaunay::vertex_par_iter` and `Delaunay::triangle_par_iter`

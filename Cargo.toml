@@ -1,10 +1,12 @@
 [package]
 name = "triangle-rs"
-version = "0.3.0"
+version = "0.3.1"
 authors = ["Rod Conan <rconan@gmto.org>"]
 edition = "2024"
 rust-version = "1.85"
-license = "MIT"
+# The Rust code is MIT; the bundled Triangle C code is under its own license
+# (LICENSE-TRIANGLE), which restricts commercial distribution.
+license = "MIT AND LicenseRef-Triangle"
 description = "A Rust binder for the 2D mesh generator and Delaunay triangulator Triangle"
 repository = "https://github.com/rconan/triangle-rs"
 documentation = "https://docs.rs/triangle-rs"
