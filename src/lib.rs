@@ -104,34 +104,63 @@ impl Delaunay {
         self.triangle_iter()
             .fold(0., |s, t| s + self.triangle_area(t))
     }
-    /// Returns the area covered by the mesh as the sum of the Delaunay triangles area
+    /// Returns the integral over the mesh of the piecewise-linear function with values `data` at the vertices
     ///
-    /// Same as [`Delaunay::area`]
-    pub fn mesh_area(&self) -> f64 {
-        self.area()
+    /// The integral is the sum over the triangles of the triangle area times the mean of `data` at its
+    /// 3 vertices, which is exact for piecewise-linear data.
+    ///
+    /// # Panics
+    /// If `data` does not have one value per vertex.
+    pub fn integral(&self, data: &[f64]) -> f64 {
+        self.integral_with(data, |x| x)
     }
-    pub fn average(&self, vertices: &[[f64; 3]], data: &[f64]) -> f64 {
+    /// Returns the integral over the mesh of the piecewise-linear function with values `f(data)` at the vertices
+    ///
+    /// Same as [`integral`](Delaunay::integral) with `f` applied to `data`, without allocating.
+    ///
+    /// # Panics
+    /// If `data` does not have one value per vertex.
+    pub fn integral_with<F: Fn(f64) -> f64>(&self, data: &[f64], f: F) -> f64 {
+        assert_eq!(data.len(), self.n_vertices());
         self.triangle_iter().fold(0., |s, t| {
-            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-            let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
-            let sa = t.iter().fold(0., |m, i| m + data[*i]) / 3.;
-            s + ta * sa
-        })
-    }
-    pub fn average_with<F: Fn(f64) -> f64>(
-        &self,
-        vertices: &[[f64; 3]],
-        data: &[f64],
-        f: F,
-    ) -> f64 {
-        self.triangle_iter().fold(0., |s, t| {
-            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-            let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
+            let ta = self.triangle_area(t);
             let sa = t.iter().fold(0., |m, i| m + f(data[*i])) / 3.;
             s + ta * sa
         })
     }
-    /// Returns the dot product of two vector `a` and `b` sampled on the Delaunay mesh
+    /// Returns the mean over the mesh of the piecewise-linear function with values `data` at the vertices
+    ///
+    /// This is the [`integral`](Delaunay::integral) divided by the mesh [`area`](Delaunay::area).
+    ///
+    /// # Panics
+    /// If `data` does not have one value per vertex.
+    pub fn average(&self, data: &[f64]) -> f64 {
+        self.average_with(data, |x| x)
+    }
+    /// Returns the mean over the mesh of the piecewise-linear function with values `f(data)` at the vertices
+    ///
+    /// Same as [`average`](Delaunay::average) with `f` applied to `data`, without allocating.
+    /// For example, `average_with(data, |x| x * x).sqrt()` is the RMS of `data`.
+    ///
+    /// # Panics
+    /// If `data` does not have one value per vertex.
+    pub fn average_with<F: Fn(f64) -> f64>(&self, data: &[f64], f: F) -> f64 {
+        assert_eq!(data.len(), self.n_vertices());
+        let (integral, area) = self.triangle_iter().fold((0., 0.), |(s, area), t| {
+            let ta = self.triangle_area(t);
+            let sa = t.iter().fold(0., |m, i| m + f(data[*i])) / 3.;
+            (s + ta * sa, area + ta)
+        });
+        integral / area
+    }
+    /// Returns the mean over the mesh of the product of the piecewise-linear functions with
+    /// values `v_a` and `v_b` at the vertices
+    ///
+    /// Each triangle contributes its area times the product of the means of `v_a` and `v_b`
+    /// at its 3 vertices; the sum is divided by the mesh [`area`](Delaunay::area).
+    ///
+    /// # Panics
+    /// If `v_a` or `v_b` does not have one value per vertex.
     pub fn dot(&self, v_a: &[f64], v_b: &[f64]) -> f64 {
         assert_eq!(v_a.len(), self.n_vertices());
         assert_eq!(v_b.len(), self.n_vertices());
@@ -221,35 +250,10 @@ impl Delaunay {
             .zip(triangle.iter().map(|&i| val_at_vertices[i]))
             .fold(0., |a, (w, v)| a + w * v)
     }
-    /*
-    pub fn linear_interpolation(&self, point: &[f64], val_at_points: &[f64]) -> f64 {
-        match self.contain_point(point) {
-            Some(tid) => {
-                println!("Triangle #{}", tid);
-                let ipts = self.triangles[tid].clone();
-                let mut wgts = vec![0f64; 3];
-                for i in 0..3 {
-                    //let j = if i + 1 == 3 { 0 } else { i + 1 };
-                    //let k = if i + 2 == 3 { 0 } else { i + 2 };
-                    let j = (i + 1) % 3;
-                    let k = (i + 2) % 3;
-                    wgts[k] = (self.points[ipts[j]][0] - self.points[ipts[i]][0])
-                        * (point[1] - self.points[ipts[i]][1])
-                        - (self.points[ipts[j]][1] - self.points[ipts[i]][1])
-                            * (point[0] - self.points[ipts[i]][0]);
-                }
-                println!("weights: {:?}", wgts);
-                let sum: f64 = wgts.iter().sum();
-                let values: Vec<f64> = ipts.iter().map(|k| val_at_points[*k]).collect();
-                println!("values: {:?}", values);
-                wgts.iter()
-                    .zip(values.iter())
-                    .fold(0f64, |a, (w, v)| a + w * v / sum)
-            }
-            None => f64::NAN,
-        }
-    }
-     */
+    /// Writes the triangulation to `filename` in Python pickle format
+    ///
+    /// The pickle is a dictionary with the [`Delaunay`] field names as keys: lists of
+    /// `[x, y]` points, of `[i, j, k]` triangles, etc., and `None` for absent values.
     pub fn dump<T: AsRef<Path>>(&self, filename: T) -> Result<(), Box<dyn StdError>> {
         pkl::to_writer(&mut File::create(filename)?, self, true)?;
         Ok(())
@@ -283,54 +287,6 @@ impl fmt::Display for Delaunay {
     }
 }
 
-pub enum TriangulateIO {
-    Points(Vec<f64>),
-}
-
-/*
-impl TriPlot for Delaunay {
-    fn mesh<'a, D: DrawingBackend>(
-        &self,
-        x: &[f64],
-        y: &[f64],
-        color: [u8; 3],
-        chart: &mut ChartContext<'a, D, Cartesian2d<RangedCoordf64, RangedCoordf64>>,
-    ) -> &Self {
-        let color = RGBColor(color[0], color[1], color[2]);
-        self.triangle_iter()
-            .map(|t| t.iter().map(|&i| (x[i], y[i])).collect::<Vec<(f64, f64)>>())
-            .for_each(|v| {
-                chart
-                    .draw_series(LineSeries::new(
-                        v.iter().cycle().take(4).map(|(x, y)| (*x, *y)),
-                        &color,
-                    ))
-                    .unwrap();
-            });
-        self
-    }
-    fn map<'a, D: DrawingBackend>(
-        &self,
-        _x: &[f64],
-        _y: &[f64],
-        _z: &[f64],
-        _chart: &mut ChartContext<'a, D, Cartesian2d<RangedCoordf64, RangedCoordf64>>,
-    ) -> &Self {
-        self
-    }
-    fn heatmap(
-        &self,
-        _x: &[f64],
-        _y: &[f64],
-        _z: &[f64],
-        _range: Range<f64>,
-        _config: Option<Config>,
-    ) -> Result<(), Box<dyn StdError>> {
-        Ok(())
-    }
-}
- */
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,10 +313,20 @@ mod tests {
         tri.triangle_iter().fold(0., |s, t| {
             let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
             let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
-            let sa = t.iter().fold(0., |m, i| m + v_a[*i]) / 3 as f64;
-            let sb = t.iter().fold(0., |m, i| m + v_b[*i]) / 3 as f64;
+            let sa = t.iter().fold(0., |m, i| m + v_a[*i]) / 3.;
+            let sb = t.iter().fold(0., |m, i| m + v_b[*i]) / 3.;
             s + ta * sa * sb
         }) / reference_area(tri)
+    }
+
+    /// `average` before 0.3.0 (an integral, with the areas of separate `[x, y, z]` vertices)
+    fn reference_average(vertices: &[[f64; 3]], tri: &Delaunay, data: &[f64]) -> f64 {
+        tri.triangle_iter().fold(0., |s, t| {
+            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
+            let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
+            let sa = t.iter().fold(0., |m, i| m + data[*i]) / 3.;
+            s + ta * sa
+        })
     }
 
     /// Deterministic pseudo-random numbers in [0, 1)
@@ -405,7 +371,6 @@ mod tests {
                 bits(&reference_triangle_areas(&tri))
             );
             assert_eq!(tri.area().to_bits(), reference_area(&tri).to_bits());
-            assert_eq!(tri.mesh_area().to_bits(), reference_area(&tri).to_bits());
         }
     }
 
@@ -447,5 +412,45 @@ mod tests {
             let last = tri.triangle_vertex_iter().next_back();
             assert_eq!(last, new.last().copied());
         }
+    }
+
+    #[test]
+    fn integral_matches_reference_exactly() {
+        let mut seed = 13;
+        for tri in meshes() {
+            let n = tri.n_vertices();
+            let data: Vec<f64> = (0..n).map(|_| lcg(&mut seed) - 0.5).collect();
+            let vertices: Vec<[f64; 3]> = tri.vertex_iter().map(|&[x, y]| [x, y, 0.]).collect();
+            let reference = reference_average(&vertices, &tri, &data);
+            assert_eq!(tri.integral(&data).to_bits(), reference.to_bits());
+            let squared: Vec<f64> = data.iter().map(|x| x * x).collect();
+            assert_eq!(
+                tri.integral_with(&data, |x| x * x).to_bits(),
+                reference_average(&vertices, &tri, &squared).to_bits()
+            );
+            assert_eq!(
+                tri.average(&data).to_bits(),
+                (reference / reference_area(&tri)).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn integral_of_linear_function() {
+        for tri in meshes() {
+            let ones = vec![1.; tri.n_vertices()];
+            assert!((tri.integral(&ones) - tri.area()).abs() < 1e-12);
+            assert!((tri.average(&ones) - 1.).abs() < 1e-12);
+            assert!((tri.average_with(&ones, |_| 4.) - 4.).abs() < 1e-12);
+        }
+        // f(x, y) = 1 + 2x - 3y over the square with a diamond hole, both centred on the
+        // origin: the means of x and y vanish, and the area is 4 - 0.5
+        let tri = meshes().pop().unwrap();
+        let data: Vec<f64> = tri
+            .vertex_iter()
+            .map(|&[x, y]| 1. + 2. * x - 3. * y)
+            .collect();
+        assert!((tri.average(&data) - 1.).abs() < 1e-9);
+        assert!((tri.integral(&data) - 3.5).abs() < 1e-9);
     }
 }

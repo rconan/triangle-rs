@@ -10,7 +10,7 @@ impl TrussVertices {
         self.x.iter().zip(self.y.iter())
     }
     fn into_zip(self) -> std::iter::Zip<std::vec::IntoIter<f64>, std::vec::IntoIter<f64>> {
-        self.x.into_iter().zip(self.y.into_iter())
+        self.x.into_iter().zip(self.y)
     }
     fn zip_mut(
         &mut self,
@@ -131,7 +131,7 @@ fn main() -> Result<(), triangle_rs::Error> {
     let tri = holes
         .iter()
         .fold(
-            Builder::new().set_tri_points(points).add_segments(&edges),
+            Builder::new().set_points(points).add_segments(&edges),
             |builder, &hole| builder.add_hole(hole),
         )
         .min_angle(20.)

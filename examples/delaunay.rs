@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [0., 0.],
         [-0.5, -0.5],
     ];
-    let tri = dtri::Builder::new().add_nodes(&nodes).build()?;
+    let tri = dtri::Builder::new().add_points(&nodes).build()?;
 
     println!("Delaunay: {:#?}", tri);
     println!(

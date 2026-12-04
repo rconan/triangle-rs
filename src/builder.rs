@@ -225,12 +225,12 @@ impl Builder {
         }
     }
     /// Adds vertices `[x, y]`
-    pub fn add_nodes(mut self, nodes: &[[f64; 2]]) -> Self {
-        self.points.extend_from_slice(nodes);
+    pub fn add_points(mut self, points: &[[f64; 2]]) -> Self {
+        self.points.extend_from_slice(points);
         self
     }
     /// Sets the vertices `[x, y]`, replacing any vertices added before
-    pub fn set_tri_points(mut self, points: Vec<[f64; 2]>) -> Self {
+    pub fn set_points(mut self, points: Vec<[f64; 2]>) -> Self {
         self.points = points;
         self
     }
@@ -476,12 +476,12 @@ impl Builder {
 }
 impl From<Vec<[f64; 2]>> for Builder {
     fn from(points: Vec<[f64; 2]>) -> Self {
-        Self::new().set_tri_points(points)
+        Self::new().set_points(points)
     }
 }
 impl From<&[[f64; 2]]> for Builder {
     fn from(points: &[[f64; 2]]) -> Self {
-        Self::new().add_nodes(points)
+        Self::new().add_points(points)
     }
 }
 
@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn area() {
         let tri = Builder::new()
-            .add_nodes(&[[0., 0.]])
+            .add_points(&[[0., 0.]])
             .add_polygon(&[[1., 0.], [0., 1.], [-1., 0.], [0., -1.]])
             .build()
             .unwrap();
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(a.points, b.points);
         assert_eq!(a.triangles, b.triangles);
         // Adding to a clone leaves the original untouched
-        let more = builder.clone().add_nodes(&[[0.9, 0.9]]);
+        let more = builder.clone().add_points(&[[0.9, 0.9]]);
         assert_ne!(more, builder);
         assert_eq!(builder.build().unwrap().triangles, a.triangles);
     }
@@ -782,7 +782,7 @@ mod tests {
     fn segments() {
         let square = [[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]];
         let with_segments = Builder::new()
-            .add_nodes(&square)
+            .add_points(&square)
             .add_segments(&[[0, 1], [1, 2], [2, 3], [3, 0]])
             .max_area(0.01)
             .build()
@@ -796,13 +796,13 @@ mod tests {
         // Indices can refer to vertices added after the segments
         let later = Builder::new()
             .add_segments(&[[0, 1], [1, 2], [2, 3], [3, 0]])
-            .add_nodes(&square)
+            .add_points(&square)
             .max_area(0.01)
             .build()
             .unwrap();
         assert_eq!(later, with_segments);
         match Builder::new()
-            .add_nodes(&square)
+            .add_points(&square)
             .add_segments(&[[0, 4]])
             .build()
         {
