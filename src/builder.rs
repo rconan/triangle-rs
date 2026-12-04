@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    ffi::{triangle_rs_triangulate, triangulateio, trifree},
     Delaunay,
+    ffi::{triangle_rs_triangulate, triangulateio, trifree},
 };
 
 /// Triangle keeps global state (random seed, exact arithmetic error bounds,
@@ -74,9 +74,13 @@ impl Drop for TriangleOutput {
     }
 }
 /// Frees memory allocated by Triangle, ignoring null pointers
+///
+/// # Safety
+/// `ptr` must be null or allocated by Triangle and not freed yet.
 unsafe fn free<T>(ptr: *mut T) {
     if !ptr.is_null() {
-        trifree(ptr as *mut c_int);
+        // SAFETY: `ptr` was allocated by Triangle's `trimalloc` (the caller's contract)
+        unsafe { trifree(ptr as *mut c_int) };
     }
 }
 fn check_min_angle(angle: f64) -> Result<(), String> {
@@ -175,11 +179,15 @@ fn input_ptr<T>(v: &[T]) -> *mut T {
     }
 }
 /// Copies `len` items out of an array allocated by Triangle (empty if the array is null)
+///
+/// # Safety
+/// `ptr` must be null or point to at least `len` initialized items of type `T`.
 unsafe fn copy<T: Copy>(ptr: *const T, len: c_int) -> Vec<T> {
     if ptr.is_null() || len <= 0 {
         Vec::new()
     } else {
-        slice::from_raw_parts(ptr, len as usize).to_vec()
+        // SAFETY: `ptr` is non-null and points to `len > 0` items (the caller's contract)
+        unsafe { slice::from_raw_parts(ptr, len as usize) }.to_vec()
     }
 }
 
@@ -576,11 +584,13 @@ mod tests {
             .unwrap();
         let neighbors = tri.neighbors.as_ref().unwrap();
         assert_eq!(neighbors.len(), tri.n_triangles());
-        assert!(neighbors
-            .iter()
-            .flatten()
-            .flatten()
-            .all(|&n| n < tri.n_triangles()));
+        assert!(
+            neighbors
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|&n| n < tri.n_triangles())
+        );
         let edges = tri.edges.as_ref().unwrap();
         // Euler's formula for a triangulated convex region: E = V + T - 1
         assert_eq!(edges.len(), tri.n_vertices() + tri.n_triangles() - 1);
@@ -611,9 +621,10 @@ mod tests {
     #[test]
     fn abort_message() {
         let err = Builder::new().build().unwrap_err();
-        assert!(err
-            .to_string()
-            .starts_with("Triangle aborted with exit status 1"));
+        assert!(
+            err.to_string()
+                .starts_with("Triangle aborted with exit status 1")
+        );
     }
 
     #[test]

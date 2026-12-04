@@ -55,7 +55,7 @@ impl Default for triangulateio {
     }
 }
 
-extern "C" {
+unsafe extern "C" {
     /// Calls Triangle's `triangulate`, returning 1 instead of exiting the
     /// process if Triangle aborts (see `src/wrapper.c`). Not reentrant.
     pub fn triangle_rs_triangulate(
@@ -66,6 +66,6 @@ extern "C" {
         exit_status: *mut ::std::os::raw::c_int,
     ) -> ::std::os::raw::c_int;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn trifree(memptr: *mut ::std::os::raw::c_int);
 }

@@ -2,7 +2,8 @@
 name = "triangle-rs"
 version = "0.3.0"
 authors = ["Rod Conan <rconan@gmto.org>"]
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 description = "A Rust binder for the 2D mesh generator and Delaunay triangulator Triangle"
 repository = "https://github.com/rconan/triangle-rs"
