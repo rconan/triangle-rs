@@ -1,6 +1,6 @@
 [package]
 name = "triangle-rs"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["Rod Conan <rconan@gmto.org>"]
 edition = "2018"
 license = "MIT"
@@ -9,13 +9,12 @@ repository = "https://github.com/rconan/triangle-rs"
 documentation = "https://docs.rs/triangle-rs"
 readme = "README.md"
 categories = ["algorithms", "mathematics", "science", "simulation"]
+# Original Triangle distribution; the crate builds from src/triangle.c
+exclude = ["triangle/"]
 
 
 [build-dependencies]
 cc = "1.0.66"
-
-[dev-dependencies]
-spade = "1.8.2"
 
 [dependencies]
 rayon = "1.5.0"

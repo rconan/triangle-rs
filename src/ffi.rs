@@ -56,12 +56,15 @@ impl Default for triangulateio {
 }
 
 extern "C" {
-    pub fn triangulate(
-        arg1: *mut ::std::os::raw::c_char,
-        arg2: *mut triangulateio,
-        arg3: *mut triangulateio,
-        arg4: *mut triangulateio,
-    );
+    /// Calls Triangle's `triangulate`, returning 1 instead of exiting the
+    /// process if Triangle aborts (see `src/wrapper.c`). Not reentrant.
+    pub fn triangle_rs_triangulate(
+        triswitches: *mut ::std::os::raw::c_char,
+        input: *mut triangulateio,
+        output: *mut triangulateio,
+        vorout: *mut triangulateio,
+        exit_status: *mut ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
 }
 extern "C" {
     pub fn trifree(memptr: *mut ::std::os::raw::c_int);

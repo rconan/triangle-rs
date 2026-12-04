@@ -1407,6 +1407,12 @@ REAL area;                                      /* The area of the triangle. */
 /**                                                                         **/
 /**                                                                         **/
 
+#ifdef TRIANGLE_RS
+/* triangle-rs: abort back to the Rust caller instead of killing the */
+/*   process (see wrapper.c).                                         */
+extern void triangle_rs_exit(int status);
+#endif /* TRIANGLE_RS */
+
 #ifdef ANSI_DECLARATORS
 void triexit(int status)
 #else /* not ANSI_DECLARATORS */
@@ -1415,6 +1421,9 @@ int status;
 #endif /* not ANSI_DECLARATORS */
 
 {
+#ifdef TRIANGLE_RS
+  triangle_rs_exit(status);
+#endif /* TRIANGLE_RS */
   exit(status);
 }
 

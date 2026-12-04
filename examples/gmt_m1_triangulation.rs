@@ -125,14 +125,12 @@ fn main() {
     // HOLES
     let holes = [[-2.2, 0.], [1.1, -1.9], [1.1, 1.9], [0., 0.]];
 
-    println!("nodes: {:#?}",nodes);
-    let (xn, yn): (Vec<f64>, Vec<f64>) = nodes.into_iter().unzip();
+    let points: Vec<f64> = nodes.into_iter().flat_map(|(x, y)| [x, y]).collect();
     let (xe, ye): (Vec<i32>, Vec<i32>) = edges.into_iter().unzip();
-    let (xh, yh): (Vec<f64>, Vec<f64>) = holes.iter().map(|z| (z[0], z[1])).unzip();
-    /*let tri = Builder::new()
-        .set_points(xn, yn)
-        .set_segments(xe, ye)
-        .set_holes(xh, yh)
-        .set_switches("Dnpqa.025")
-        .build();*/
+    let mut builder = Builder::new().set_tri_points(points).set_segments(xe, ye);
+    for [x, y] in holes {
+        builder.add_holes(x, y);
+    }
+    let tri = builder.set_switches("Dnpqa.025").build();
+    println!("{}", tri);
 }

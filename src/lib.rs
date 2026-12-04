@@ -3,11 +3,11 @@
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_pickle as pkl;
-use std::{error::Error, fmt, fs::File, path::Path};
+use std::{error::Error as StdError, fmt, fs::File, path::Path};
 
 mod builder;
 mod ffi;
-pub use builder::Builder;
+pub use builder::{Builder, Error};
 
 /// Delaunay triangulation
 #[derive(Default, Debug, Serialize)]
@@ -200,7 +200,7 @@ impl Delaunay {
                     .zip(values.iter())
                     .fold(0., |a, (w, v)| a + w * v)
             }
-            None => std::f64::NAN,
+            None => f64::NAN,
         }
     }
     /*
@@ -228,11 +228,11 @@ impl Delaunay {
                     .zip(values.iter())
                     .fold(0f64, |a, (w, v)| a + w * v / sum)
             }
-            None => std::f64::NAN,
+            None => f64::NAN,
         }
     }
      */
-    pub fn dump<T: AsRef<Path>>(&self, filename: T) -> Result<(), Box<dyn Error>> {
+    pub fn dump<T: AsRef<Path>>(&self, filename: T) -> Result<(), Box<dyn StdError>> {
         pkl::to_writer(&mut File::create(filename)?, self, true)?;
         Ok(())
     }
@@ -307,7 +307,7 @@ impl TriPlot for Delaunay {
         _z: &[f64],
         _range: Range<f64>,
         _config: Option<Config>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<(), Box<dyn StdError>> {
         Ok(())
     }
 }
