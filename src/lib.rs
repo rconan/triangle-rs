@@ -93,35 +93,32 @@ impl Delaunay {
 
     /// Returns the triangle areas
     pub fn triangle_areas(&self) -> Vec<f64> {
-        let vertices: Vec<Vec<f64>> = self.vertex_iter().map(|x| x.to_vec()).collect();
         self.triangle_iter()
-            .map(|t| {
-                let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-                0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
-            })
+            .map(|t| self.triangle_area(t))
             .collect()
+    }
+    /// Returns the area of the triangle with vertex indices `t`
+    #[inline]
+    fn triangle_area(&self, t: &[usize]) -> f64 {
+        let (a, b, c) = (self.vertex(t[0]), self.vertex(t[1]), self.vertex(t[2]));
+        0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
     }
     /// Returns the area covered by the mesh as the sum of the triangle area
     pub fn area(&self) -> f64 {
-        let vertices: Vec<Vec<f64>> = self.vertex_iter().map(|x| x.to_vec()).collect();
-        self.triangle_iter().fold(0., |s, t| {
-            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-            s + 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
-        })
+        self.triangle_iter()
+            .fold(0., |s, t| s + self.triangle_area(t))
     }
     /// Returns the area covered by the mesh as the sum of the Delaunay triangles area
+    ///
+    /// Same as [`Delaunay::area`]
     pub fn mesh_area(&self) -> f64 {
-        let vertices: Vec<Vec<f64>> = self.vertex_iter().map(|x| x.to_vec()).collect();
-        self.triangle_iter().fold(0., |s, t| {
-            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-            s + 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
-        })
+        self.area()
     }
     pub fn average(&self, vertices: &[[f64; 3]], data: &[f64]) -> f64 {
         self.triangle_iter().fold(0., |s, t| {
             let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
             let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
-            let sa = t.iter().fold(0., |m, i| m + data[*i]) / 3 as f64;
+            let sa = t.iter().fold(0., |m, i| m + data[*i]) / 3.;
             s + ta * sa
         })
     }
@@ -134,7 +131,7 @@ impl Delaunay {
         self.triangle_iter().fold(0., |s, t| {
             let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
             let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
-            let sa = t.iter().fold(0., |m, i| m + f(data[*i])) / 3 as f64;
+            let sa = t.iter().fold(0., |m, i| m + f(data[*i])) / 3.;
             s + ta * sa
         })
     }
@@ -142,14 +139,14 @@ impl Delaunay {
     pub fn dot(&self, v_a: &[f64], v_b: &[f64]) -> f64 {
         assert_eq!(v_a.len(), self.n_vertices());
         assert_eq!(v_b.len(), self.n_vertices());
-        let vertices: Vec<Vec<f64>> = self.vertex_iter().map(|x| x.to_vec()).collect();
-        self.triangle_iter().fold(0., |s, t| {
-            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
-            let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
-            let sa = t.iter().fold(0., |m, i| m + v_a[*i]) / 3 as f64;
-            let sb = t.iter().fold(0., |m, i| m + v_b[*i]) / 3 as f64;
-            s + ta * sa * sb
-        }) / self.area()
+        // Mesh area summed in the same pass, in the same order as `area()`
+        let (dot, area) = self.triangle_iter().fold((0., 0.), |(s, area), t| {
+            let ta = self.triangle_area(t);
+            let sa = t.iter().fold(0., |m, i| m + v_a[*i]) / 3.;
+            let sb = t.iter().fold(0., |m, i| m + v_b[*i]) / 3.;
+            (s + ta * sa * sb, area + ta)
+        });
+        dot / area
     }
     /// Returns the `(x,y)` coordinates of the vertex with index `i` in `vertex_iter`
     #[inline]
@@ -347,3 +344,87 @@ impl TriPlot for Delaunay {
 }
  */
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `triangle_areas`, `area` and `dot` before 0.2.4, kept as references
+    fn reference_triangle_areas(tri: &Delaunay) -> Vec<f64> {
+        let vertices: Vec<Vec<f64>> = tri.vertex_iter().map(|x| x.to_vec()).collect();
+        tri.triangle_iter()
+            .map(|t| {
+                let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
+                0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
+            })
+            .collect()
+    }
+    fn reference_area(tri: &Delaunay) -> f64 {
+        let vertices: Vec<Vec<f64>> = tri.vertex_iter().map(|x| x.to_vec()).collect();
+        tri.triangle_iter().fold(0., |s, t| {
+            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
+            s + 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs()
+        })
+    }
+    fn reference_dot(tri: &Delaunay, v_a: &[f64], v_b: &[f64]) -> f64 {
+        let vertices: Vec<Vec<f64>> = tri.vertex_iter().map(|x| x.to_vec()).collect();
+        tri.triangle_iter().fold(0., |s, t| {
+            let (a, b, c) = (&vertices[t[0]], &vertices[t[1]], &vertices[t[2]]);
+            let ta = 0.5 * ((a[0] - c[0]) * (b[1] - a[1]) - (a[0] - b[0]) * (c[1] - a[1])).abs();
+            let sa = t.iter().fold(0., |m, i| m + v_a[*i]) / 3 as f64;
+            let sb = t.iter().fold(0., |m, i| m + v_b[*i]) / 3 as f64;
+            s + ta * sa * sb
+        }) / reference_area(tri)
+    }
+
+    /// Deterministic pseudo-random numbers in [0, 1)
+    fn lcg(seed: &mut u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn meshes() -> Vec<Delaunay> {
+        let mut seed = 11;
+        let mut meshes: Vec<Delaunay> = [3, 100, 20_000]
+            .iter()
+            .map(|&n| {
+                let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
+                Builder::from(points).set_switches("Q").build()
+            })
+            .collect();
+        let mut builder = Builder::new();
+        builder
+            .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
+            .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
+            .add_holes(0., 0.);
+        meshes.push(builder.set_switches("QpDqa0.001").build());
+        meshes
+    }
+
+    #[test]
+    fn areas_match_reference_exactly() {
+        for tri in meshes() {
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&tri.triangle_areas()), bits(&reference_triangle_areas(&tri)));
+            assert_eq!(tri.area().to_bits(), reference_area(&tri).to_bits());
+            assert_eq!(tri.mesh_area().to_bits(), reference_area(&tri).to_bits());
+        }
+    }
+
+    #[test]
+    fn dot_matches_reference_exactly() {
+        let mut seed = 12;
+        for tri in meshes() {
+            let n = tri.n_vertices();
+            let a: Vec<f64> = (0..n).map(|_| lcg(&mut seed) - 0.5).collect();
+            let b: Vec<f64> = (0..n).map(|_| lcg(&mut seed) - 0.5).collect();
+            assert_eq!(tri.dot(&a, &b).to_bits(), reference_dot(&tri, &a, &b).to_bits());
+            // Constant vectors: dot(1, c) = c over the mesh
+            let ones = vec![1.; n];
+            let twos = vec![2.; n];
+            assert!((tri.dot(&ones, &twos) - 2.).abs() < 1e-12);
+        }
+    }
+}
