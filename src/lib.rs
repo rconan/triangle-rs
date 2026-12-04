@@ -394,7 +394,7 @@ mod tests {
             .iter()
             .map(|&n| {
                 let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-                Builder::from(points).set_switches("Q").build().unwrap()
+                Builder::from(points).build().unwrap()
             })
             .collect();
         meshes.push(
@@ -402,7 +402,9 @@ mod tests {
                 .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
                 .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
                 .add_holes(0., 0.)
-                .set_switches("QpDqa0.001")
+                .min_angle(20.)
+                .max_area(0.001)
+                .conforming_delaunay(true)
                 .build()
                 .unwrap(),
         );

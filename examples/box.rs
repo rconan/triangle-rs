@@ -8,7 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_polygon(&p0)
         .add_polygon(&p1)
         .add_holes(0., 0.)
-        .set_switches("pDqa0.01")
+        .min_angle(20.)
+        .max_area(0.01)
+        .conforming_delaunay(true)
         .build()?;
     println!("{}", tri);
     common::mesh_svg(&tri, [-2., 2., -2., 2.], "examples/box.svg")?;

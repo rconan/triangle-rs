@@ -133,7 +133,10 @@ fn main() -> Result<(), triangle_rs::Error> {
             Builder::new().set_tri_points(points).set_segments(xe, ye),
             |builder, &[x, y]| builder.add_holes(x, y),
         )
-        .set_switches("Dnpqa.025")
+        .min_angle(20.)
+        .max_area(0.025)
+        .conforming_delaunay(true)
+        .neighbors(true)
         .build()?;
     println!("{}", tri);
     Ok(())

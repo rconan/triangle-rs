@@ -25,8 +25,10 @@ pub enum Error {
     /// Typical causes are fewer than 3 vertices, an invalid switch or running out of memory.
     /// Memory Triangle allocated internally for the aborted triangulation is not reclaimed.
     Aborted(i32),
-    /// The triangulation switches contain a NUL byte
-    InvalidSwitches,
+    /// A typed option has an invalid value, see the option's documentation
+    InvalidParameter(String),
+    /// The raw switches given to [`Builder::switches`] are invalid or not supported
+    InvalidSwitches(String),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -36,7 +38,8 @@ impl fmt::Display for Error {
                 "Triangle aborted with exit status {} (see its message on stdout)",
                 status
             ),
-            Error::InvalidSwitches => write!(f, "triangulation switches contain a NUL byte"),
+            Error::InvalidParameter(msg) => write!(f, "invalid parameter: {}", msg),
+            Error::InvalidSwitches(msg) => write!(f, "invalid switches: {}", msg),
         }
     }
 }
@@ -76,6 +79,76 @@ unsafe fn free<T>(ptr: *mut T) {
         trifree(ptr as *mut c_int);
     }
 }
+fn check_min_angle(angle: f64) -> Result<(), String> {
+    if (0. ..60.).contains(&angle) {
+        Ok(())
+    } else {
+        Err(format!(
+            "min_angle must be in [0, 60) degrees, got {}",
+            angle
+        ))
+    }
+}
+fn check_max_area(area: f64) -> Result<(), String> {
+    if area.is_finite() && area > 0. {
+        Ok(())
+    } else {
+        Err(format!(
+            "max_area must be finite and positive, got {}",
+            area
+        ))
+    }
+}
+/// Longest number accepted in raw switches (Triangle copies numbers into a fixed-size buffer)
+const MAX_SWITCH_NUMBER_LEN: usize = 64;
+
+/// Checks raw switches: only Triangle's switches, numbers only where Triangle reads them,
+/// and no switch whose output `Delaunay` can't represent
+fn check_raw_switches(switches: &str) -> Result<(), String> {
+    let chars: Vec<char> = switches.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            'N' => return Err("`N` (no vertices output) is not supported".into()),
+            'E' => return Err("`E` (no triangles output) is not supported".into()),
+            'o' => return Err("`o2` (second-order triangles) is not supported".into()),
+            'r' => return Err("`r` (refine a previous mesh) is not supported".into()),
+            'q' | 'a' | 'S' => {
+                let start = i;
+                while i < chars.len()
+                    && (chars[i].is_ascii_digit() || (chars[i] == '.' && c != 'S'))
+                {
+                    i += 1;
+                }
+                let number: String = chars[start..i].iter().collect();
+                if number.len() > MAX_SWITCH_NUMBER_LEN {
+                    return Err(format!("the number after `{}` is too long", c));
+                }
+                if !number.is_empty() {
+                    let value: f64 = number
+                        .parse()
+                        .map_err(|_| format!("invalid number after `{}`: {}", c, number))?;
+                    match c {
+                        'q' => check_min_angle(value)?,
+                        'a' => check_max_area(value)?,
+                        _ => {
+                            if value > i32::MAX as f64 {
+                                return Err(format!("`S` must be at most {}", i32::MAX));
+                            }
+                        }
+                    }
+                }
+            }
+            'p' | 'u' | 'A' | 'c' | 'w' | 'W' | 'j' | 'z' | 'e' | 'v' | 'n' | 'g' | 'B' | 'P'
+            | 'I' | 'O' | 'X' | 'Y' | 'i' | 'F' | 'l' | 's' | 'D' | 'L' | 'C' | 'Q' | 'V' => {}
+            _ => return Err(format!("unknown switch {:?}", c)),
+        }
+    }
+    Ok(())
+}
+
 /// Pointer to an input array for Triangle, null if the array is empty
 fn input_ptr<T>(v: &[T]) -> *mut T {
     if v.is_empty() {
@@ -105,7 +178,9 @@ unsafe fn copy<T: Copy>(ptr: *const T, len: c_int) -> Vec<T> {
 ///     .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
 ///     .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
 ///     .add_holes(0., 0.)
-///     .set_switches("QpDqa0.01")
+///     .min_angle(20.)
+///     .max_area(0.01)
+///     .conforming_delaunay(true)
 ///     .build()?;
 /// assert!((tri.area() - 3.5).abs() < 1e-12);
 /// # Ok::<(), triangle_rs::Error>(())
@@ -118,7 +193,15 @@ pub struct Builder {
     segments: Vec<i32>,
     /// Hole seed points as [x0,y0,x1,y1,...]
     holes: Vec<f64>,
-    switches: String,
+    min_angle: Option<f64>,
+    max_area: Option<f64>,
+    max_steiner_points: Option<usize>,
+    conforming_delaunay: bool,
+    neighbors: bool,
+    edges: bool,
+    verbose: bool,
+    /// Raw switches appended to the generated ones
+    extra_switches: String,
 }
 impl Default for Builder {
     fn default() -> Self {
@@ -132,7 +215,14 @@ impl Builder {
             points: vec![],
             segments: vec![],
             holes: vec![],
-            switches: "z".to_owned(),
+            min_angle: None,
+            max_area: None,
+            max_steiner_points: None,
+            conforming_delaunay: false,
+            neighbors: false,
+            edges: false,
+            verbose: false,
+            extra_switches: String::new(),
         }
     }
     /// Adds vertices given as [x0,y0,x1,y1,...]
@@ -177,21 +267,122 @@ impl Builder {
         self.points.extend(vertices);
         self
     }
-    /// Sets triangulation [switches](https://www.cs.cmu.edu/~quake/triangle.switch.html)
+    /// Refines the mesh until no triangle has an angle smaller than `degrees`
     ///
-    /// `z` (zero-based indices) is always added.
-    pub fn set_switches(mut self, switches: &str) -> Self {
-        self.switches = format!("z{}", switches);
+    /// Triangle's `q` switch. Must be in `[0, 60)`. Triangle guarantees termination up to about
+    /// 20.7°, works in practice up to about 33°, and may run forever above that.
+    pub fn min_angle(mut self, degrees: f64) -> Self {
+        self.min_angle = Some(degrees);
         self
+    }
+    /// Refines the mesh until no triangle is larger than `area`
+    ///
+    /// Triangle's `a` switch. Must be finite and positive.
+    pub fn max_area(mut self, area: f64) -> Self {
+        self.max_area = Some(area);
+        self
+    }
+    /// Limits the number of vertices added by the refinement
+    ///
+    /// Triangle's `S` switch. With a limit, the angle and area constraints may not be met.
+    /// Must be at most `i32::MAX`.
+    pub fn max_steiner_points(mut self, n: usize) -> Self {
+        self.max_steiner_points = Some(n);
+        self
+    }
+    /// Makes every triangle Delaunay, not only constrained Delaunay, by splitting segments
+    ///
+    /// Triangle's `D` switch
+    pub fn conforming_delaunay(mut self, enable: bool) -> Self {
+        self.conforming_delaunay = enable;
+        self
+    }
+    /// Computes the triangle neighbors, see [`Delaunay::neighbors`]
+    ///
+    /// Triangle's `n` switch
+    pub fn neighbors(mut self, enable: bool) -> Self {
+        self.neighbors = enable;
+        self
+    }
+    /// Computes the mesh edges, see [`Delaunay::edges`]
+    ///
+    /// Triangle's `e` switch
+    pub fn edges(mut self, enable: bool) -> Self {
+        self.edges = enable;
+        self
+    }
+    /// Prints Triangle's progress and statistics on stdout (quiet by default)
+    ///
+    /// Triangle's `V` switch, instead of `Q`
+    pub fn verbose(mut self, enable: bool) -> Self {
+        self.verbose = enable;
+        self
+    }
+    /// Appends raw Triangle [switches](https://www.cs.cmu.edu/~quake/triangle.switch.html)
+    /// after the ones generated from the typed options, replacing any set before
+    ///
+    /// For switches without a typed option, such as `Y` (no Steiner points on the boundary)
+    /// or `j` (drop unused vertices). A switch given both ways takes the value given here.
+    /// `N`, `E`, `o2` and `r` are rejected by [`build`](Builder::build): they produce output
+    /// that [`Delaunay`] can't represent.
+    pub fn switches(mut self, switches: &str) -> Self {
+        self.extra_switches = switches.to_owned();
+        self
+    }
+    /// Returns the switches passed to Triangle
+    ///
+    /// Always `z` (zero-based indices) and `Q` (quiet) or `V` (verbose), then `p` if there are
+    /// segments or holes, the typed options, and the raw switches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidParameter`] or [`Error::InvalidSwitches`] for invalid options
+    pub fn triangle_switches(&self) -> Result<String, Error> {
+        let mut sw = String::from(if self.verbose { "zV" } else { "zQ" });
+        if !self.segments.is_empty() || !self.holes.is_empty() {
+            sw.push('p');
+        }
+        if let Some(angle) = self.min_angle {
+            check_min_angle(angle).map_err(Error::InvalidParameter)?;
+            // `Display` for f64 never uses an exponent, which Triangle can't parse
+            sw.push_str(&format!("q{}", angle));
+        }
+        if let Some(area) = self.max_area {
+            check_max_area(area).map_err(Error::InvalidParameter)?;
+            sw.push_str(&format!("a{}", area));
+        }
+        if self.conforming_delaunay {
+            sw.push('D');
+        }
+        if let Some(n) = self.max_steiner_points {
+            if n > i32::MAX as usize {
+                return Err(Error::InvalidParameter(format!(
+                    "max_steiner_points must be at most {}, got {}",
+                    i32::MAX,
+                    n
+                )));
+            }
+            sw.push_str(&format!("S{}", n));
+        }
+        if self.neighbors {
+            sw.push('n');
+        }
+        if self.edges {
+            sw.push('e');
+        }
+        check_raw_switches(&self.extra_switches).map_err(Error::InvalidSwitches)?;
+        sw.push_str(&self.extra_switches);
+        Ok(sw)
     }
     /// Computes the Delaunay mesh
     ///
     /// # Errors
     ///
     /// Returns [`Error::Aborted`] if Triangle aborts, for example with fewer than 3 vertices,
-    /// and [`Error::InvalidSwitches`] if the switches contain a NUL byte.
+    /// and [`Error::InvalidParameter`] or [`Error::InvalidSwitches`] for invalid options.
     pub fn build(&self) -> Result<Delaunay, Error> {
-        let switches = CString::new(self.switches.as_str()).map_err(|_| Error::InvalidSwitches)?;
+        // Checked by `triangle_switches`: ASCII letters, digits and dots only, so no NUL byte
+        let switches = CString::new(self.triangle_switches()?).expect("switches contain NUL");
 
         // Triangle only reads the input arrays: it never writes to or frees them
         let mut input = triangulateio {
@@ -314,22 +505,25 @@ mod tests {
 
     #[test]
     fn hole_is_removed() {
-        let tri = box_with_hole().set_switches("QpDqa0.01").build().unwrap();
+        let tri = box_with_hole()
+            .min_angle(20.)
+            .max_area(0.01)
+            .conforming_delaunay(true)
+            .build()
+            .unwrap();
         assert!((tri.area() - 3.5).abs() < 1e-12);
     }
 
     #[test]
     fn optional_outputs() {
         let points = [0., 0., 1., 0., 0., 1., 1., 1., 0.4, 0.6];
-        let tri = Builder::from(&points[..])
-            .set_switches("Q")
-            .build()
-            .unwrap();
+        let tri = Builder::from(&points[..]).build().unwrap();
         assert!(tri.neighbors.is_none() && tri.edges.is_none());
         assert_eq!(tri.point_markers.len(), tri.n_vertices());
 
         let tri = Builder::from(&points[..])
-            .set_switches("Qne")
+            .neighbors(true)
+            .edges(true)
             .build()
             .unwrap();
         let neighbors = tri.neighbors.as_ref().unwrap();
@@ -347,7 +541,7 @@ mod tests {
     fn no_boundary_markers() {
         // `B` tells Triangle not to output markers: the marker array is null
         let tri = Builder::from(vec![0., 0., 1., 0., 0., 1.])
-            .set_switches("QB")
+            .switches("B")
             .build()
             .unwrap();
         assert!(tri.point_markers.is_empty());
@@ -357,19 +551,16 @@ mod tests {
     #[test]
     fn abort_returns_error() {
         // Fewer than 3 vertices makes Triangle call exit(1)
-        let err = Builder::from(vec![0., 0., 1., 0.])
-            .set_switches("Q")
-            .build()
-            .unwrap_err();
+        let err = Builder::from(vec![0., 0., 1., 0.]).build().unwrap_err();
         assert_eq!(err, Error::Aborted(1));
         // Triangle is still usable afterwards
-        let tri = box_with_hole().set_switches("Qpq").build().unwrap();
+        let tri = box_with_hole().min_angle(20.).build().unwrap();
         assert!((tri.area() - 3.5).abs() < 1e-12);
     }
 
     #[test]
     fn abort_message() {
-        let err = Builder::new().set_switches("Q").build().unwrap_err();
+        let err = Builder::new().build().unwrap_err();
         assert!(err
             .to_string()
             .starts_with("Triangle aborted with exit status 1"));
@@ -377,7 +568,10 @@ mod tests {
 
     #[test]
     fn builder_is_reusable() {
-        let builder = box_with_hole().set_switches("QpDqa0.01");
+        let builder = box_with_hole()
+            .min_angle(20.)
+            .max_area(0.01)
+            .conforming_delaunay(true);
         let (a, b) = (builder.build().unwrap(), builder.build().unwrap());
         assert_eq!(a.points, b.points);
         assert_eq!(a.triangles, b.triangles);
@@ -397,17 +591,117 @@ mod tests {
     }
 
     #[test]
-    fn nul_in_switches() {
-        let err = box_with_hole().set_switches("p\0").build().unwrap_err();
-        assert_eq!(err, Error::InvalidSwitches);
+    fn generated_switches() {
+        assert_eq!(Builder::new().triangle_switches().unwrap(), "zQ");
+        assert_eq!(box_with_hole().triangle_switches().unwrap(), "zQp");
+        let b = box_with_hole()
+            .min_angle(25.5)
+            .max_area(0.00001)
+            .conforming_delaunay(true)
+            .max_steiner_points(100)
+            .neighbors(true)
+            .edges(true)
+            .verbose(true)
+            .switches("Yj");
+        assert_eq!(b.triangle_switches().unwrap(), "zVpq25.5a0.00001DS100neYj");
+        // Holes alone also need `p`
+        let b = Builder::from(vec![0., 0., 1., 0., 0., 1.]).add_holes(0.1, 0.1);
+        assert_eq!(b.triangle_switches().unwrap(), "zQp");
+    }
+
+    #[test]
+    fn typed_options_match_raw_switches() {
+        let typed = box_with_hole()
+            .min_angle(20.)
+            .max_area(0.001)
+            .conforming_delaunay(true)
+            .neighbors(true)
+            .edges(true)
+            .build()
+            .unwrap();
+        let raw = box_with_hole().switches("pDqa0.001ne").build().unwrap();
+        assert_eq!(typed.points, raw.points);
+        assert_eq!(typed.triangles, raw.triangles);
+        assert_eq!(typed.neighbors, raw.neighbors);
+        assert_eq!(typed.edges, raw.edges);
+        // Tiny areas are written without an exponent, which Triangle can't parse
+        let tri = box_with_hole().max_area(1e-5).build().unwrap();
+        assert!(tri.triangle_areas().iter().all(|&a| a <= 1e-5));
+    }
+
+    #[test]
+    fn invalid_parameters() {
+        let invalid = |b: Builder| match b.build() {
+            Err(Error::InvalidParameter(_)) => (),
+            other => panic!("expected InvalidParameter, got {:?}", other.map(|_| ())),
+        };
+        for angle in [-1., 60., 70., f64::NAN, f64::INFINITY] {
+            invalid(box_with_hole().min_angle(angle));
+        }
+        for area in [0., -1., f64::NAN, f64::INFINITY] {
+            invalid(box_with_hole().max_area(area));
+        }
+        invalid(box_with_hole().max_steiner_points(i32::MAX as usize + 1));
+        box_with_hole().min_angle(0.).build().unwrap();
+        box_with_hole().max_steiner_points(0).build().unwrap();
+    }
+
+    #[test]
+    fn invalid_switches() {
+        let long_number = format!("a0.{}1", "0".repeat(70));
+        for sw in [
+            "N",
+            "E",
+            "o2",
+            "r",
+            "h",
+            "pq70",
+            "q60",
+            "a0",
+            "a.",
+            "a..1",
+            "S1.5",
+            "p\0",
+            "-p",
+            "p q",
+            "é",
+            &long_number,
+        ] {
+            match box_with_hole().switches(sw).build() {
+                Err(Error::InvalidSwitches(_)) => (),
+                other => panic!(
+                    "{:?}: expected InvalidSwitches, got {:?}",
+                    sw,
+                    other.map(|_| ())
+                ),
+            }
+        }
+        for sw in ["", "pq", "pq33.5a0.1", "pa", "YjBS10", "pDqa.5", "OXlsiCF"] {
+            box_with_hole()
+                .switches(sw)
+                .build()
+                .unwrap_or_else(|e| panic!("{:?}: {}", sw, e));
+        }
     }
 
     #[test]
     fn concurrent_builds() {
-        let expected = box_with_hole().set_switches("QpDqa0.001").build().unwrap();
+        let expected = box_with_hole()
+            .min_angle(20.)
+            .max_area(0.001)
+            .conforming_delaunay(true)
+            .build()
+            .unwrap();
         let handles: Vec<_> = (0..8)
             .map(|_| {
-                std::thread::spawn(|| box_with_hole().set_switches("QpDqa0.001").build().unwrap())
+                std::thread::spawn(|| {
+                    box_with_hole()
+                        .min_angle(20.)
+                        .max_area(0.001)
+                        .conforming_delaunay(true)
+                        .build()
+                        .unwrap()
+                })
             })
             .collect();
         for h in handles {

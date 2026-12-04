@@ -19,7 +19,7 @@ const MAX_CELLS: usize = 1 << 24;
 /// use triangle_rs::Builder;
 ///
 /// let tri = Builder::from(vec![0., 0., 1., 0., 0., 1., 1., 1.])
-///     .set_switches("Q")
+///
 ///     .build()
 ///     .unwrap();
 /// let locator = tri.point_locator();
@@ -337,7 +337,7 @@ mod tests {
         let mut seed = 1;
         for n in [3, 10, 1000, 5000] {
             let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-            let tri = Builder::from(points).set_switches("Q").build().unwrap();
+            let tri = Builder::from(points).build().unwrap();
             check(&tri, &mut seed);
         }
     }
@@ -348,7 +348,9 @@ mod tests {
             .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
             .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
             .add_holes(0., 0.)
-            .set_switches("QpDqa0.001")
+            .min_angle(20.)
+            .max_area(0.001)
+            .conforming_delaunay(true)
             .build()
             .unwrap();
         let mut seed = 2;
@@ -364,23 +366,17 @@ mod tests {
         let points: Vec<f64> = (0..2000)
             .flat_map(|_| [1e3 * lcg(&mut seed), 1e-3 * lcg(&mut seed)])
             .collect();
-        check(
-            &Builder::from(points).set_switches("Q").build().unwrap(),
-            &mut seed,
-        );
+        check(&Builder::from(points).build().unwrap(), &mut seed);
         // Tiny triangles, where the tolerance zone is larger than the triangles
         let points: Vec<f64> = (0..400).map(|_| 1e-6 * lcg(&mut seed)).collect();
-        check(
-            &Builder::from(points).set_switches("Q").build().unwrap(),
-            &mut seed,
-        );
+        check(&Builder::from(points).build().unwrap(), &mut seed);
     }
 
     #[test]
     fn interpolates_linear_function_exactly() {
         let mut seed = 4;
         let points: Vec<f64> = (0..2000).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-        let tri = Builder::from(points).set_switches("Q").build().unwrap();
+        let tri = Builder::from(points).build().unwrap();
         let f = |x: f64, y: f64| 2. * x - 3. * y + 1.;
         let z: Vec<f64> = tri.vertex_iter().map(|p| f(p[0], p[1])).collect();
         let locator = tri.point_locator();
@@ -399,10 +395,7 @@ mod tests {
     fn empty_and_non_finite() {
         let empty = Delaunay::new();
         assert_eq!(empty.point_locator().which_contains_point(&[0., 0.]), None);
-        let tri = Builder::from(vec![0., 0., 1., 0., 0., 1.])
-            .set_switches("Q")
-            .build()
-            .unwrap();
+        let tri = Builder::from(vec![0., 0., 1., 0., 0., 1.]).build().unwrap();
         let locator = tri.point_locator();
         for p in [[f64::NAN, 0.], [f64::INFINITY, 0.], [0., f64::NEG_INFINITY]] {
             assert_eq!(
