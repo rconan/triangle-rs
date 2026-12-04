@@ -83,12 +83,16 @@ impl Delaunay {
     pub fn y(&self) -> Vec<f64> {
         self.vertex_iter().map(|xy| xy[1]).collect()
     }
-    /// Returns an interator over the triangles, each item is a vector of the 3 (x,y) vertices coordinates
-    pub fn triangle_vertex_iter(&self) -> impl Iterator<Item = Vec<(f64, f64)>> + '_ {
-        let x = self.x();
-        let y = self.y();
-        self.triangle_iter()
-            .map(move |t| t.iter().map(|&i| (x[i], y[i])).collect::<Vec<(f64, f64)>>())
+    /// Returns an iterator over the triangles, each item is the `(x,y)` coordinates of the 3 triangle vertices
+    pub fn triangle_vertex_iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = [(f64, f64); 3]> + DoubleEndedIterator + '_ {
+        self.triangle_iter().map(move |t| {
+            [t[0], t[1], t[2]].map(|i| {
+                let [x, y] = self.vertex(i);
+                (x, y)
+            })
+        })
     }
 
     /// Returns the triangle areas
@@ -425,6 +429,27 @@ mod tests {
             let ones = vec![1.; n];
             let twos = vec![2.; n];
             assert!((tri.dot(&ones, &twos) - 2.).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn triangle_vertex_iter_matches_reference() {
+        for tri in meshes() {
+            // Implementation before 0.3.0
+            let (x, y) = (tri.x(), tri.y());
+            let reference: Vec<Vec<(f64, f64)>> = tri
+                .triangle_iter()
+                .map(|t| t.iter().map(|&i| (x[i], y[i])).collect())
+                .collect();
+            let iter = tri.triangle_vertex_iter();
+            assert_eq!(iter.len(), tri.n_triangles());
+            let new: Vec<[(f64, f64); 3]> = iter.collect();
+            assert_eq!(new.len(), reference.len());
+            for (a, b) in new.iter().zip(&reference) {
+                assert_eq!(&a[..], &b[..]);
+            }
+            let last = tri.triangle_vertex_iter().next_back();
+            assert_eq!(last, new.last().copied());
         }
     }
 }
