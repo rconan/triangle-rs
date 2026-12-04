@@ -1,5 +1,30 @@
 /*****************************************************************************/
 /*                                                                           */
+/*  NOTICE: THIS IS A MODIFIED VERSION OF TRIANGLE 1.6, distributed with     */
+/*  the triangle-rs Rust crate (https://github.com/rconan/triangle-rs).      */
+/*  The original is available from                                           */
+/*                                                                           */
+/*      http://www.cs.cmu.edu/~quake/triangle.html                           */
+/*                                                                           */
+/*  Modifications made by triangle-rs:                                       */
+/*                                                                           */
+/*  1. When compiled with TRIANGLE_RS, triexit() calls triangle_rs_exit()    */
+/*     (defined in triangle-rs's wrapper.c) instead of exit(), so that       */
+/*     errors are returned to the caller instead of ending the process.      */
+/*  2. Pointers are cast to `uintptr_t' (from <stdint.h>) instead of         */
+/*     `unsigned long' wherever the code stores pointers in integers, so     */
+/*     that Triangle works on 64-bit Windows, where `unsigned long' has      */
+/*     only 32 bits.                                                         */
+/*                                                                           */
+/*  Modified lines are marked with "triangle-rs" comments, except for the    */
+/*  individual `uintptr_t' casts. This file, including these modifications,  */
+/*  remains under copyright of the original author and is distributed under  */
+/*  the terms in the header below (also in triangle-rs's LICENSE-TRIANGLE).  */
+/*                                                                           */
+/*****************************************************************************/
+
+/*****************************************************************************/
+/*                                                                           */
 /*      888888888        ,o,                          / 888                  */
 /*         888    88o88o  "    o8888o  88o8888o o88888o 888  o88888o         */
 /*         888    888    888       88b 888  888 888 888 888 d888  88b        */
