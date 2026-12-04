@@ -99,6 +99,23 @@ fn check_max_area(area: f64) -> Result<(), String> {
         ))
     }
 }
+/// Checks that the `[x, y]` coordinates are finite and within [`Builder::MAX_COORDINATE`]
+fn check_coordinates(what: &str, points: &[[f64; 2]]) -> Result<(), Error> {
+    match points
+        .iter()
+        .enumerate()
+        .find(|(_, p)| !p.iter().all(|x| x.abs() <= Builder::MAX_COORDINATE))
+    {
+        Some((i, p)) => Err(Error::InvalidParameter(format!(
+            "{} #{} {:?} must have finite coordinates of at most {:e} in absolute value",
+            what,
+            i,
+            p,
+            Builder::MAX_COORDINATE
+        ))),
+        None => Ok(()),
+    }
+}
 /// Longest number accepted in raw switches (Triangle copies numbers into a fixed-size buffer)
 const MAX_SWITCH_NUMBER_LEN: usize = 64;
 
@@ -208,6 +225,11 @@ impl Default for Builder {
     }
 }
 impl Builder {
+    /// Largest absolute value of a vertex or hole coordinate accepted by [`build`](Builder::build)
+    ///
+    /// Triangle's geometric predicates multiply up to four coordinate differences, which
+    /// overflows for coordinates of about `1e77` and crashes or hangs Triangle.
+    pub const MAX_COORDINATE: f64 = 1e60;
     /// Creates a new Delaunay triangulation builder
     pub fn new() -> Self {
         Self {
@@ -374,6 +396,8 @@ impl Builder {
     ///
     /// Returns [`Error::Aborted`] if Triangle aborts, for example with fewer than 3 vertices,
     /// and [`Error::InvalidParameter`] or [`Error::InvalidSwitches`] for invalid options.
+    /// Vertex and hole coordinates must be finite and at most [`Builder::MAX_COORDINATE`]
+    /// in absolute value, and segments must refer to existing vertices.
     pub fn build(&self) -> Result<Delaunay, Error> {
         // Checked by `triangle_switches`: ASCII letters, digits and dots only, so no NUL byte
         let switches = CString::new(self.triangle_switches()?).expect("switches contain NUL");
@@ -386,6 +410,8 @@ impl Builder {
                 n_points
             )));
         }
+        check_coordinates("vertex", &self.points)?;
+        check_coordinates("hole", &self.holes)?;
         let segments = self
             .segments
             .iter()
@@ -647,7 +673,19 @@ mod tests {
         assert_eq!(typed.points, raw.points);
         assert_eq!(typed.triangles, raw.triangles);
         assert_eq!(typed.neighbors, raw.neighbors);
-        assert_eq!(typed.edges, raw.edges);
+        // The edge order depends on memory addresses: compare the sets
+        let edge_set = |t: &Delaunay| {
+            let mut e: Vec<[usize; 2]> = t
+                .edges
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|&[a, b]| [a.min(b), a.max(b)])
+                .collect();
+            e.sort_unstable();
+            e
+        };
+        assert_eq!(edge_set(&typed), edge_set(&raw));
         // Tiny areas are written without an exponent, which Triangle can't parse
         let tri = box_with_hole().max_area(1e-5).build().unwrap();
         assert!(tri.triangle_areas().iter().all(|&a| a <= 1e-5));
@@ -666,6 +704,23 @@ mod tests {
             invalid(box_with_hole().max_area(area));
         }
         invalid(box_with_hole().max_steiner_points(i32::MAX as usize + 1));
+        // Non-finite or too large coordinates crash or hang Triangle
+        let too_large = Builder::MAX_COORDINATE * (1. + f64::EPSILON);
+        for x in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            too_large,
+            -too_large,
+        ] {
+            invalid(box_with_hole().add_points(&[[x, 0.5]]));
+            invalid(box_with_hole().add_points(&[[0.5, x]]));
+            invalid(box_with_hole().add_hole([x, 0.5]));
+        }
+        let m = Builder::MAX_COORDINATE;
+        Builder::from(vec![[-m, -m], [m, -m], [0., m]])
+            .build()
+            .unwrap();
         box_with_hole().min_angle(0.).build().unwrap();
         box_with_hole().max_steiner_points(0).build().unwrap();
     }

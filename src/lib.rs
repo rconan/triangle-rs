@@ -34,6 +34,9 @@ pub struct Delaunay {
     /// neighbor `k` is opposite vertex `k`. Computed with [`Builder::neighbors`].
     pub neighbors: Option<Vec<[Option<usize>; 3]>>,
     /// Edges, as the indices in `points` of their 2 endpoints. Computed with [`Builder::edges`].
+    ///
+    /// Each edge appears once, but the order of the edges and of their endpoints depends on
+    /// where Triangle's memory was allocated, so it may differ between two builds of the same mesh.
     pub edges: Option<Vec<[usize; 2]>>,
 }
 
