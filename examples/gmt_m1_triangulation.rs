@@ -19,7 +19,7 @@ impl TrussVertices {
     }
 }
 
-fn main() {
+fn main() -> Result<(), triangle_rs::Error> {
     let d = 0.25;
     let outer_radius = 8.365 / 2.;
     let inner_radius = 1.675;
@@ -127,10 +127,14 @@ fn main() {
 
     let points: Vec<f64> = nodes.into_iter().flat_map(|(x, y)| [x, y]).collect();
     let (xe, ye): (Vec<i32>, Vec<i32>) = edges.into_iter().unzip();
-    let mut builder = Builder::new().set_tri_points(points).set_segments(xe, ye);
-    for [x, y] in holes {
-        builder.add_holes(x, y);
-    }
-    let tri = builder.set_switches("Dnpqa.025").build();
+    let tri = holes
+        .iter()
+        .fold(
+            Builder::new().set_tri_points(points).set_segments(xe, ye),
+            |builder, &[x, y]| builder.add_holes(x, y),
+        )
+        .set_switches("Dnpqa.025")
+        .build()?;
     println!("{}", tri);
+    Ok(())
 }

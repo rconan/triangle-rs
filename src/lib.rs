@@ -348,7 +348,6 @@ impl TriPlot for Delaunay {
 }
  */
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,15 +394,18 @@ mod tests {
             .iter()
             .map(|&n| {
                 let points: Vec<f64> = (0..2 * n).map(|_| 2. * lcg(&mut seed) - 1.).collect();
-                Builder::from(points).set_switches("Q").build()
+                Builder::from(points).set_switches("Q").build().unwrap()
             })
             .collect();
-        let mut builder = Builder::new();
-        builder
-            .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
-            .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
-            .add_holes(0., 0.);
-        meshes.push(builder.set_switches("QpDqa0.001").build());
+        meshes.push(
+            Builder::new()
+                .add_polygon(&[1., 1., -1., 1., -1., -1., 1., -1.])
+                .add_polygon(&[0.5, 0., 0., 0.5, -0.5, 0., 0., -0.5])
+                .add_holes(0., 0.)
+                .set_switches("QpDqa0.001")
+                .build()
+                .unwrap(),
+        );
         meshes
     }
 
@@ -411,7 +413,10 @@ mod tests {
     fn areas_match_reference_exactly() {
         for tri in meshes() {
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-            assert_eq!(bits(&tri.triangle_areas()), bits(&reference_triangle_areas(&tri)));
+            assert_eq!(
+                bits(&tri.triangle_areas()),
+                bits(&reference_triangle_areas(&tri))
+            );
             assert_eq!(tri.area().to_bits(), reference_area(&tri).to_bits());
             assert_eq!(tri.mesh_area().to_bits(), reference_area(&tri).to_bits());
         }
@@ -424,7 +429,10 @@ mod tests {
             let n = tri.n_vertices();
             let a: Vec<f64> = (0..n).map(|_| lcg(&mut seed) - 0.5).collect();
             let b: Vec<f64> = (0..n).map(|_| lcg(&mut seed) - 0.5).collect();
-            assert_eq!(tri.dot(&a, &b).to_bits(), reference_dot(&tri, &a, &b).to_bits());
+            assert_eq!(
+                tri.dot(&a, &b).to_bits(),
+                reference_dot(&tri, &a, &b).to_bits()
+            );
             // Constant vectors: dot(1, c) = c over the mesh
             let ones = vec![1.; n];
             let twos = vec![2.; n];
