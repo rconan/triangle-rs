@@ -1,9 +1,14 @@
 //! A Rust library wrapped around the 2D mesh generator and Delaunay triangulator [Triangle](https://www.cs.cmu.edu/~quake/triangle.html)
+//!
+//! # Features
+//!
+//! - `rayon` (default): parallel iterators `Delaunay::vertex_par_iter` and `Delaunay::triangle_par_iter`
+//! - `pickle` (default): `Delaunay::dump` to a Python pickle file; enables `serde`
+//! - `serde`: `Serialize` and `Deserialize` for [`Delaunay`]
 
+#[cfg(feature = "rayon")]
 use rayon::prelude::*;
-use serde::Serialize;
-use serde_pickle as pkl;
-use std::{error::Error as StdError, fmt, fs::File, path::Path};
+use std::fmt;
 
 mod builder;
 mod ffi;
@@ -15,7 +20,8 @@ pub use locator::PointLocator;
 pub(crate) const POINT_INSIDE_TOLERANCE: f64 = 1e-9;
 
 /// Delaunay triangulation
-#[derive(Default, Debug, Clone, PartialEq, Serialize)]
+#[derive(Default, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Delaunay {
     /// Vertices `[x, y]`
     pub points: Vec<[f64; 2]>,
@@ -56,7 +62,10 @@ impl Delaunay {
     pub fn vertex_iter_mut(&mut self) -> std::slice::IterMut<'_, [f64; 2]> {
         self.points.iter_mut()
     }
+    #[cfg(feature = "rayon")]
     /// Returns a parallel iterator over the vertices `[x, y]`
+    ///
+    /// Requires the `rayon` feature (on by default).
     pub fn vertex_par_iter(&self) -> rayon::slice::Iter<'_, [f64; 2]> {
         self.points.par_iter()
     }
@@ -68,7 +77,10 @@ impl Delaunay {
     pub fn triangle_iter_mut(&mut self) -> std::slice::IterMut<'_, [usize; 3]> {
         self.triangles.iter_mut()
     }
+    #[cfg(feature = "rayon")]
     /// Returns a parallel iterator over the triangles, each item is the indices of the vertices in `points`
+    ///
+    /// Requires the `rayon` feature (on by default).
     pub fn triangle_par_iter(&self) -> rayon::slice::Iter<'_, [usize; 3]> {
         self.triangles.par_iter()
     }
@@ -250,12 +262,19 @@ impl Delaunay {
             .zip(triangle.iter().map(|&i| val_at_vertices[i]))
             .fold(0., |a, (w, v)| a + w * v)
     }
+    #[cfg(feature = "pickle")]
     /// Writes the triangulation to `filename` in Python pickle format
     ///
     /// The pickle is a dictionary with the [`Delaunay`] field names as keys: lists of
-    /// `[x, y]` points, of `[i, j, k]` triangles, etc., and `None` for absent values.
-    pub fn dump<T: AsRef<Path>>(&self, filename: T) -> Result<(), Box<dyn StdError>> {
-        pkl::to_writer(&mut File::create(filename)?, self, true)?;
+    /// `(x, y)` points, of `(i, j, k)` triangles, etc., and `None` for absent values.
+    /// Requires the `pickle` feature (on by default).
+    pub fn dump<T: AsRef<std::path::Path>>(
+        &self,
+        filename: T,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(filename)?);
+        serde_pickle::to_writer(&mut file, self, serde_pickle::SerOptions::new())?;
+        std::io::Write::flush(&mut file)?;
         Ok(())
     }
 }
@@ -452,5 +471,22 @@ mod tests {
             .collect();
         assert!((tri.average(&data) - 1.).abs() < 1e-9);
         assert!((tri.integral(&data) - 3.5).abs() < 1e-9);
+    }
+
+    #[cfg(feature = "pickle")]
+    #[test]
+    fn dump_round_trip() {
+        let tri = Builder::new()
+            .add_polygon(&[[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]])
+            .max_area(0.1)
+            .neighbors(true)
+            .build()
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("triangle-rs-{}.pkl", std::process::id()));
+        tri.dump(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let back: Delaunay = serde_pickle::from_slice(&bytes, Default::default()).unwrap();
+        assert_eq!(back, tri);
     }
 }
